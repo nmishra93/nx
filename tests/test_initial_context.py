@@ -173,7 +173,10 @@ import nx as m  # noqa: E402
 # restraint, path:line references, and no user/project details in web requests.
 # Measured floor (chars/3.5): 5369 -> 5547 (+178 tok); BUDGET_TOKENS stays 6000
 # -- headroom absorbs it.
-BUDGET_TOKENS = _env_int("NX_FLOOR_BUDGET", 6000)  # hard: recorded, justified
+# <user edit>: SYSTEM prompt updated; measured floor 6163 > 6000. Budget raised
+# 6000 -> 6500 at the user's direction (2024 ledger convention: deliberate
+# one-shot widening; the guard fails loudly once 6500 is crossed).
+BUDGET_TOKENS = _env_int("NX_FLOOR_BUDGET", 6500)  # hard: recorded, justified
 # Near-cap window (see the assert at the bottom of the budget test): failing
 # within this many tokens of BUDGET_TOKENS. 50 = one small schema tweak of
 # headroom; a deliberate CI experiment may raise it via NX_FLOOR_SOFT_WINDOW.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nx"
-version = "0.174.0"
+version = "0.174.1"
 description = "A deliberately tiny coding agent for self-hosted models."
 readme = "README.md"
 license = "MIT"
@@ -66,6 +66,10 @@ packages = ["nx"]
 
 [dependency-groups]
 dev = ["pytest", "pytest-xdist>=3.8", "ruff", "ty"]
+
+[tool.ruff]
+# Generated/benchmark output is gitignored; keep it out of the lint gate.
+extend-exclude = ["build", "bench_res"]
 
 [tool.ruff.lint]
 # Explicit so every ruff version lints identically (0.16+ defaults to all

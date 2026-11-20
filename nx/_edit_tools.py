@@ -191,6 +191,61 @@ def _apply_line_range(src: str, start: int, end: int, new: str) -> tuple[str, in
     return out, end - start + 1, new_body.count("\n") + 1
 
 
+def _miss_hint(src: str, old: str) -> str:
+    """Zero-match recovery: point at the closest region of `src` so the model
+    can copy real text (or use `old_lines`) instead of re-guessing. Empty when
+    nothing is reasonably close. Bounded: files over 50k lines are skipped."""
+    import difflib
+    old_lines = [ln for ln in old.strip("\n").split("\n")]
+    sig = [ln.strip() for ln in old_lines if ln.strip()]
+    src_lines = src.split("\n")
+    if not sig or len(src_lines) > 50000:
+        return ""
+    anchor = max(sig, key=len)[:200]
+    sm = difflib.SequenceMatcher(autojunk=False)
+    sm.set_seq2(anchor)
+    best, best_i = 0.0, -1
+    for i, ln in enumerate(src_lines):
+        t = ln.strip()
+        if not t:
+            continue
+        sm.set_seq1(t)
+        if sm.real_quick_ratio() <= best or sm.quick_ratio() <= best:
+            continue
+        r = sm.ratio()
+        if r > best:
+            best, best_i = r, i
+    if best_i < 0 or best < 0.6:
+        return ""
+    # Align the window so the anchor line sits where it does inside `old`.
+    off = next((k for k, ln in enumerate(old_lines) if ln.strip() == max(sig, key=len)), 0)
+    start = max(0, best_i - off)
+    end = min(len(src_lines), start + max(len(old_lines), 1))
+    end = min(end, start + 15)
+    body = "\n".join(f"{n + 1}: {src_lines[n]}" for n in range(start, end))
+    return (f"closest match is at lines {start + 1}-{end} ({int(best * 100)}% similar to your "
+            f"longest `old` line) — actual text:\n{body}\n"
+            f"Copy it exactly, or replace by range with old_lines='{start + 1}-{end}'.")
+
+
+def _multi_hint(src: str, old: str) -> str:
+    """Multi-match recovery: list where `old` occurs so the model can widen it."""
+    lines, pos, hits = [], 0, []
+    while len(hits) < 8:
+        i = src.find(old, pos)
+        if i < 0:
+            break
+        hits.append(src.count("\n", 0, i) + 1)
+        pos = i + max(len(old), 1)
+    if not hits:
+        return ""
+    srcl = src.split("\n")
+    for h in hits:
+        lines.append(f"  line {h}: {srcl[h - 1].strip()[:100]}")
+    return ("matches start at:\n" + "\n".join(lines) +
+            "\nInclude neighbouring lines in `old` to make it unique, or use old_lines='N-M'.")
+
+
 def _whitespace_tolerant_match(src: str, old: str) -> str | None:
     """Find the unique region of `src` matching `old` modulo leading/trailing
     whitespace and blank-line count — the common model failure of getting
@@ -436,9 +491,12 @@ def _edit_file_literal(path: str, old: str = "", new: str = "", replace_all: boo
             hint = swapped_args(new, src, old)
             if hint:
                 return hint
-            return "ERROR: `old` matched 0 times (need at least 1)"
+            mh = _miss_hint(src, old)
+            return "ERROR: `old` matched 0 times (need at least 1)" + (f"\n{mh}" if mh else "")
     if not replace_all and count != 1:
-        return f"ERROR: `old` matched {count} times (need exactly 1, or pass replace_all=True)"
+        mh = _multi_hint(src, old)
+        return (f"ERROR: `old` matched {count} times (need exactly 1, or pass replace_all=True)"
+                + (f"\n{mh}" if mh else ""))
     status, msg, repaired = garble_check(new, src, old, path=path)
     if status == "error":
         return msg or "ERROR: garble guard rejected the edit"
@@ -535,7 +593,7 @@ def multi_edit(path: str, edits: list[dict[str, str]], **_: Any) -> str:
                 old, new = stripped, _strip_line_numbers(new)
         count = work.count(old)
         if count != 1:
-            hint = "" if count else (swapped_args(new, work, old) or "")
+            hint = (swapped_args(new, work, old) or _miss_hint(work, old)) if not count else _multi_hint(work, old)
             return (f"ERROR: edit #{i + 1} `old` matched {count} times "
                     f"(need exactly 1); no edits applied" + (f"\n{hint}" if hint else ""))
         status, msg, repaired = garble_check(new, work, old, path=path)

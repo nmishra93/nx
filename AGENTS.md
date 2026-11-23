@@ -2,7 +2,7 @@
 
 ## Handoffs
 <!-- handoffs-standard -->
-Workstream state (decisions, what is measured, what is still running, next steps) lives in `docs/HANDOFF_<slug>.md` with YAML frontmatter, not in this file. Before starting work run `uv run ../tools/handoffs.py list --project nx` (or `ls docs/HANDOFF_*.md`) and read any `active` or `blocked` handoff first, in its `read_first` order; update it in place before you stop (bump `touched`, refresh `in_flight` and `next`). Standard: `../AGENTS/handoffs.md`.
+Workstream state (decisions, what is measured, what is still running, next steps) lives in `handoffs/HANDOFF_<slug>.md` with YAML frontmatter, not in this file. Before starting work run `uv run ../tools/handoffs.py list --project nx` (or `ls ../handoffs/HANDOFF_*.md`) and read any `active` or `blocked` handoff first, in its `read_first` order; update it in place before you stop (bump `touched`, refresh `in_flight` and `next`). Standard: `../AGENTS/handoffs.md`.
 
 ## Project Structure & Module Organization
 

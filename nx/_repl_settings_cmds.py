@@ -1057,9 +1057,11 @@ def _cmd_compress(user: str, state: _ReplState) -> None:
     # turns just folded away.
     _flush_save()
     # nothing to compress if we're under (system + KEEP) turns
+    # Converged: /compress uses the same auto logic; compress() itself
+    # bails when fold_body <= keep (same guard /autocompress relies on).
     body_len = len(state.messages) - (1 if state.messages and state.messages[0].get("role") == "system" else 0)
     if body_len <= st.COMPRESS_KEEP:
-        print(f"{DIM}  nothing to compress ({body_len} turn{'s' if body_len != 1 else ''} in context){RESET}")
+        print(f"{DIM}  nothing to compress ({body_len} turn{'s' if body_len != 1 else ''} in context; auto-keep would keep all){RESET}")
         return
     try:
         ok = _m._confirm(f"compress {body_len - st.COMPRESS_KEEP} older turns (keep last {st.COMPRESS_KEEP})")
@@ -1069,8 +1071,8 @@ def _cmd_compress(user: str, state: _ReplState) -> None:
     if not ok:
         print(f"{DIM}  cancelled{RESET}")
         return
-    print(f"{DIM}  compressing…{RESET}")
-    result = _m.compress(state.messages)
+    print(f"{DIM}  compressing… (auto-mode: keep last third + token floor){RESET}")
+    result = _m.compress(state.messages, auto=True)
     if result is None:
         return  # error already printed
     kept_n, summarized_n, summary_chars = result

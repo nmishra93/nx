@@ -31,6 +31,11 @@ def _cmd_wip(user: str, state) -> None:
     files, todos, optional free-text note). The next session save carries
     it; /resume restores it and prints it in the banner line."""
     note = user.split(None, 1)[1].strip() if " " in user else ""
+    # 0.178.0: the last user-role message is almost always machine-authored (a
+    # runtime note, or — under the text protocol — the last tool result), so
+    # filtering nothing meant /wip reported harness output as the session's last
+    # request. is_machine_user_message is the "did the human type this?" test.
+    from ._prefix import is_machine_user_message
     snap = {
         "branch": _git(["rev-parse", "--abbrev-ref", "HEAD"]),
         "dirty": (_git(["status", "--short"]) or "").splitlines()[:40],
@@ -38,7 +43,8 @@ def _cmd_wip(user: str, state) -> None:
         "note": note,
         "last_user": next(
             (m.get("content", "")[:200] for m in reversed(state.messages)
-             if m.get("role") == "user" and isinstance(m.get("content"), str)),
+             if m.get("role") == "user" and isinstance(m.get("content"), str)
+             and not is_machine_user_message(m)),
             ""),
     }
     st._WIP = snap

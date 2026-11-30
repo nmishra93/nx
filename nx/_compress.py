@@ -446,15 +446,19 @@ def _user_turn_log(msgs: list[dict[str, Any]], start_n: int = 1) -> str:
     string when the region holds no human turn (nothing gets appended).
 
     A steering note WRAPS text the human really typed (`_surfaces.STEER_WRAP`),
-    so it is unwrapped and kept rather than skipped — dropping every satellite
-    would lose a genuine mid-course instruction."""
-    from ._prefix import is_satellite_message
+    so it is unwrapped and kept rather than skipped — dropping every machine
+    block would lose a genuine mid-course instruction. Text-protocol tool
+    results are machine too (`is_machine_user_message`): under that dialect
+    every tool turn is a user-role message, so without the check a text-protocol
+    session's digest would log its entire tool traffic as the user's demands.
+    """
+    from ._prefix import is_machine_user_message
     from ._surfaces import STEER_WRAP
     lines: list[str] = []
     for m in msgs:
         if not isinstance(m, dict) or m.get("role") != "user":
             continue
-        if is_satellite_message(m):
+        if is_machine_user_message(m):
             content = m.get("content")
             if not (isinstance(content, str)
                     and content.lstrip().startswith(STEER_WRAP)):
@@ -734,17 +738,30 @@ def compress(
     # the bulkiest part of a real session — include them but truncate each one
     # so a single huge read_file doesn't blow up the summary prompt itself.
     def _render(msgs: list[dict[str, Any]]) -> str:
-        from ._prefix import is_satellite_message
+        from ._prefix import is_observation_message, is_satellite_message
         out = []
         for m in msgs:
-            # Injected notes are user-role, so role alone would show them to the
-            # summarizer as `[user]` — which invites the digest to attribute
-            # harness machinery to the human (in PENDING TASKS or LEARNED RULES,
-            # not just the turn log). Label them `[harness]`, the same word the
-            # terminal breadcrumbs use, so the distinction survives into the
-            # prompt instead of being re-derived from the template's prose.
-            role = ("harness" if is_satellite_message(m)
-                    else m.get("role", "?"))
+            # Two user-role classes are not the human, and each has a
+            # cross-protocol twin the summarizer already sees under a
+            # different role — label so the fold transcript reads the same
+            # whichever dialect the session ran in:
+            #   injected note   -> `[harness]` (same word the breadcrumbs use);
+            #                      native mode never shows these as `[user]`
+            #                      either (they are user-role in both, but the
+            #                      distinction is what stops the digest
+            #                      attributing machinery to the human)
+            #   Observation(..) -> `[tool]`: under the text dialect there is no
+            #                      `role:"tool"`, so results ride in a user
+            #                      message (nx/_prefix.is_observation_message);
+            #                      native mode renders the same bytes as
+            #                      `[tool]`. Without this, a text-protocol fold
+            #                      shows tool output AS user speech.
+            if is_observation_message(m):
+                role = "tool"
+            elif is_satellite_message(m):
+                role = "harness"
+            else:
+                role = m.get("role", "?")
             content = m.get("content")
             if content is None and m.get("tool_calls"):
                 # assistant tool-call turn — show the calls so the summary knows what ran

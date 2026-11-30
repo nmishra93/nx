@@ -1186,17 +1186,21 @@ def _maybe_refresh_description(session_id: str, messages: list[dict[str, Any]]) 
         return None
     if st.client is None or st.MODEL is None:
         return None
-    from ._prefix import is_satellite_message
+    from ._prefix import is_machine_user_message
     # Count user turns (exclude synthetic runtime-note/satellite-only turns).
     # Was a blunt `not content.lstrip().startswith("[")`, which also dropped
     # GENUINE user turns that open with a bracketed tag or path (`[bug] …`) and
     # kept any injected block that didn't (0.158.x); it now uses the shared
     # predicate, the same one the distiller and the FTS body builders use.
+    # 0.178.0: is_machine_user_message, not is_satellite_message — under the text
+    # protocol every tool result arrives as a user-role `Observation (…)` block,
+    # so role alone counted a whole session's tool traffic as user turns and
+    # made the description refresh fire far too early.
     user_turns = sum(
         1 for m in messages
         if m.get("role") == "user"
         and isinstance(m.get("content"), str)
-        and not is_satellite_message(m)
+        and not is_machine_user_message(m)
     )
     # 0.103.4: reads the store WITHOUT the flush-before-read gate that
     # `_load_session` applies. This runs after every turn (right after the

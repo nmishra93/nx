@@ -1461,6 +1461,18 @@ own injected memory titles back as raw material, and the session index behind
 *stored* transcript is left byte-faithful — exclusion is index-only, because resume,
 undo and compress read the real message list.
 
+A second predicate, `is_machine_user_message` (0.178.0), answers the narrower
+question "did the human type this?" — it is `is_satellite_message` plus
+`is_observation_message`, the text-protocol tool-result block (`Observation (name):
+…`), which under that dialect has no `role: "tool"` and rides in a user-role
+message. Observations are deliberately NOT satellites: they are real session
+material that native mode stores as `role: "tool"`, which distillers and the FTS
+body keep — folding them in would make text-protocol sessions lose their tool
+results from search while native sessions kept them. The "is this a user turn?"
+sites (the description-refresh turn count, `/wip`'s last-request snapshot, the
+compress digest's USER TURN LOG) use the union, so a text-protocol session's tool
+traffic no longer reads as the user's own demands.
+
 Notes distilled from nx's own memory output carry a `_derived:` footer field (set by
 `/memory save` when the model flags a recycled learning, and by `/memory optimize`
 merges and `/memory reflect` writes, which are memory-derived by construction). It

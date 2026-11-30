@@ -63,6 +63,32 @@ def test_wip_restored_on_reload(state):
     assert st._WIP == {"branch": "dev"}
 
 
+def test_wip_last_user_skips_machine_turns(state):
+    """0.178.0: the last user-role message is almost always machine-authored (a
+    runtime note, or under the text protocol the last tool result), so an
+    unfiltered /wip snapshot reported harness output as the session's last
+    request."""
+    from nx import _wip
+    state.messages += [
+        {"role": "user", "content": "the real ask"},
+        {"role": "assistant", "content": "working"},
+        {"role": "user", "content": "Observation (run_bash): 3 passed"},
+        {"role": "user", "content": "[Runtime note: a command backgrounded]"},
+    ]
+    _wip._cmd_wip("/wip", state)
+    assert st._WIP["last_user"] == "the real ask", st._WIP["last_user"]
+
+
+def test_wip_last_user_is_empty_when_nothing_human(state):
+    from nx import _wip
+    state.messages[:] = [
+        {"role": "user", "content": "[Runtime note: a command backgrounded]"},
+        {"role": "assistant", "content": "working"},
+    ]
+    _wip._cmd_wip("/wip", state)
+    assert st._WIP["last_user"] == ""
+
+
 # --- /fork -------------------------------------------------------------------
 
 def test_fork_creates_new_session_and_keeps_original(state, capsys, monkeypatch):

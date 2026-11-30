@@ -699,6 +699,33 @@ def test_is_satellite_message_covers_every_injected_block_not_bracketed_user_tex
     assert len(SATELLITE_MARKERS) == 7
 
 
+def test_observation_blocks_are_machine_but_not_satellites():
+    """0.178.0: a text-protocol tool result rides in a user-role
+    `Observation (…)` message. It is NOT the human, but it IS session material —
+    in native mode the same bytes are `role: "tool"`, which the distiller and
+    the FTS body keep. So the two questions need two predicates."""
+    from nx._prefix import (is_machine_user_message as mach,
+                            is_observation_message as obs,
+                            is_satellite_message as sat)
+    block = ("Observation (read_file): line one\nline two\n\n"
+             "Observation (run_bash): 0 lines out")
+    m = {"role": "user", "content": block}
+    assert obs(m) and mach(m), block
+    assert not sat(m), "must stay searchable/indexable like role=tool"
+    # only the first line carries a marker, so a prefix test is correct
+    assert obs({"role": "user", "content": "Observation (x): done"})
+    assert not obs({"role": "user", "content": "asked about Observation (x)"})
+    # role and shape guards, matching is_satellite_message's
+    assert not obs({"role": "tool", "content": block})
+    assert not obs({"role": "assistant", "content": block})
+    assert not obs({"role": "user", "content": [{"type": "text"}]})
+    assert not obs("not a dict")
+    # satellites are machine too; a genuine human turn is neither
+    assert mach({"role": "user", "content": "[Runtime note: x]"})
+    assert not mach({"role": "user", "content": "[bug] real request"})
+    assert not mach({"role": "user", "content": "do the thing"})
+
+
 def test_render_transcript_for_memory_drops_satellite_blocks_keeps_bracketed_user():
     """The /memory save transcript must not carry nx's own injected blocks back
     into the distiller (the self-ingestion loop), while a GENUINE user turn that

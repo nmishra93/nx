@@ -542,6 +542,20 @@ def test_user_turn_log_separates_the_human_from_the_harness(nx_env):
     assert "[user] real ask" in prompt, prompt[:400]
     assert "[harness] [Runtime note: bg job done]" in prompt, prompt[:400]
 
+    # text-protocol tool results ride in user-role messages too: machine, and
+    # labelled `[tool]` (native mode shows the same bytes as `[tool]`)
+    tp = [{"role": "user", "content": "check the tests"},
+          {"role": "assistant", "content": "running"},
+          {"role": "user", "content": "Observation (run_bash): 3 passed\n\n"
+                                      "Observation (read_file): def f(): ..."}] * 6
+    cp.compress([{"role": "system", "content": nx.SYSTEM}] + tp, auto=False)
+    prompt = client.chat.completions.requests[-1]["messages"][0]["content"]
+    assert "[tool] Observation (run_bash)" in prompt, prompt[-600:]
+    assert "[user] Observation" not in prompt
+    # and a text-protocol session's turn log holds only its real human asks
+    log2 = cp._user_turn_log(tp[:3])
+    assert "Observation" not in log2 and "1. check the tests" in log2, log2
+
 
 def test_token_target_grows_the_kept_tail(nx_env, monkeypatch):
     nx, tmp = nx_env

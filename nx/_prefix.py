@@ -142,6 +142,11 @@ SATELLITE_MARKERS = (
     "[Auto-continuation:",
 )
 
+# Opening marker of a text-protocol tool-result block (see
+# is_observation_message). Producers: nx/_turn_toolcalls.py:452/462/464/475/479/
+# 483; the trace reader re-derives its own per-tool variant (nx/_cli.py:326).
+OBSERVATION_MARKER = "Observation ("
+
 
 def is_satellite_message(msg: Any) -> bool:
     """True when *msg* is one of nx's own injected (satellite) blocks rather
@@ -171,6 +176,50 @@ def is_satellite_message(msg: Any) -> bool:
     # scope. Same discipline as prefix_notes() below.
     from ._runtime_notes import RUNTIME_NOTE_PREFIX
     return content.lstrip().startswith((RUNTIME_NOTE_PREFIX, *SATELLITE_MARKERS))
+
+
+def is_observation_message(msg: Any) -> bool:
+    """True when *msg* is a text-protocol tool result (0.178.0).
+
+    Under the text-protocol dialect there is no `role: "tool"`, so each turn's
+    results are appended as ONE user-role message of `Observation (name):\n…`
+    blocks joined by newlines (nx/_turn_toolcalls.py:452/475, parsed back out by
+    nx/_cli.py:326). The results themselves are multi-line, so only the FIRST
+    line carries a marker — hence the prefix test on the whole content.
+
+    Deliberately NOT part of `is_satellite_message`: an observation is a tool
+    result, i.e. real session material, and in native mode the same content is
+    `role: "tool"`, which every distiller and the FTS body KEEP. Folding it in
+    would make text-protocol sessions lose their tool results from search and
+    from `/memory save` while native sessions kept them — a protocol-dependent
+    divergence, not a fix. Use `is_machine_user_message` for the question it
+    actually answers: "did the human type this?"
+
+    Same residual false positive as the satellite markers: a human turn that
+    literally opens with `Observation (` counts. Consistent with the explicit-
+    marker-list rule above (never `startswith("[")`).
+    """
+    if not isinstance(msg, dict) or msg.get("role") != "user":
+        return False
+    content = msg.get("content")
+    return isinstance(content, str) and content.lstrip().startswith(OBSERVATION_MARKER)
+
+
+def is_machine_user_message(msg: Any) -> bool:
+    """True when *msg* is a user-role message the human did NOT type (0.178.0).
+
+    The union of `is_satellite_message` (the harness talking to the model) and
+    `is_observation_message` (a tool result standing in for `role: "tool"`).
+    Use it wherever code asks "is this a real user turn?" — counting user turns,
+    taking the session's last request, listing the human's turns for a digest.
+    Those sites tested role alone, so any injected machinery read as the user's
+    own demand; under the text protocol the misattribution was severe, because
+    EVERY tool turn lands as a user-role message.
+
+    Not for distillers or index builders — those want `is_satellite_message`, so
+    tool results stay searchable (see `is_observation_message`).
+    """
+    return is_satellite_message(msg) or is_observation_message(msg)
 
 
 def prefix_notes() -> list[dict[str, Any]]:

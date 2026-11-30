@@ -459,15 +459,23 @@ def test_digest_writes_the_standardized_structure(nx_env):
     assert lines[2] == ""
     assert lines[3] == P.DIGEST_SUMMARY_LABEL
 
-    # the fold prompt asks for exactly the 11 canonical sections, in order
+    # the fold prompt asks for exactly the 10 canonical sections, in order,
+    # and no longer asks the model to list the user's turns (0.176.0)
     prompt = client.chat.completions.requests[-1]["messages"][0]["content"]
-    assert re.findall(r"(?m)^(\d+)\. ", prompt) == [str(n) for n in range(1, 12)]
+    assert re.findall(r"(?m)^(\d+)\. ", prompt) == [str(n) for n in range(1, 11)]
     for head in ("PRIMARY REQUEST AND INTENT", "KEY TECHNICAL CONCEPTS",
                  "FILES AND CODE SECTIONS", "ERRORS AND FIXES", "PROBLEM SOLVING",
                  "DECISIONS AND WHY", "LEARNED RULES AND PRECEDENCE",
-                 "ALL USER MESSAGES", "PENDING TASKS", "CURRENT WORK", "NEXT STEP"):
+                 "PENDING TASKS", "CURRENT WORK", "NEXT STEP"):
         assert head in prompt, head
+    assert "ALL USER MESSAGES" not in prompt, "harness owns the turn log now"
     assert "memory_write" in prompt, "the digest still nudges cross-session notes"
+
+    # the harness writes the human-turn log itself, verbatim, from the region
+    assert P.DIGEST_USER_LOG_HEADER in digest
+    log = digest.split(P.DIGEST_USER_LOG_HEADER)[1]
+    assert "1. turn 0" in log and "9. turn 8" in log, log
+    assert "turn 9" not in log, "the kept tail is not logged (it stays verbatim)"
 
     # a repeat fold appends: its own counts line + label, never a 2nd opening note
     msgs += [{"role": "user" if j % 2 == 0 else "assistant", "content": f"more {j // 2}"}
@@ -477,6 +485,58 @@ def test_digest_writes_the_standardized_structure(nx_env):
     assert grown.count(P.DIGEST_OPENING_NOTE) == 1, "opening note stated once per digest"
     assert grown.count(P.DIGEST_SUMMARY_LABEL) == 2, "one label per fold"
     assert cp._SUMMARY_HEADER_RE.match(grown)
+    # and the second log continues numbering instead of restarting at 1. The
+    # previous fold's kept tail is re-folded here, so `turn 9` (kept verbatim
+    # last time, never logged) is block 2's first entry: no turn is logged twice.
+    blocks = grown.split(P.DIGEST_USER_LOG_HEADER)[1:]
+    assert len(blocks) == 2, blocks
+    assert blocks[0].count(". turn ") == 9, blocks[0]
+    assert "1. turn 9" not in blocks[0] and "10. turn 9" in blocks[1], blocks[1]
+    assert "more 0" in blocks[1] and "more 0" not in blocks[0], blocks[0]
+
+
+def test_user_turn_log_separates_the_human_from_the_harness(nx_env):
+    """0.176.0: injected notes are user-role, so the fold transcript cannot tell
+    the model which `[user]` line was the human. `_render` labels them
+    `[harness]` and `_user_turn_log` lists only the human ones -- including the
+    text a steering note wraps, which IS human."""
+    nx, tmp = nx_env
+    from nx import _compress as cp
+    from nx._surfaces import STEER_WRAP
+    msgs = [
+        {"role": "user", "content": "make the parser faster"},
+        {"role": "user", "content": "[Runtime note: a command you ran just backgrounded]"},
+        {"role": "user", "content": f"{STEER_WRAP}\nno, use a cache instead"},
+        {"role": "user", "content": "[Plan mode active — goal: ship it]"},
+        {"role": "user", "content": "[bug] the parser drops the second arg"},
+        {"role": "assistant", "content": "on it"},
+    ]
+    log = cp._user_turn_log(msgs)
+    assert log.split("\n")[1:] == [
+        "1. make the parser faster",
+        "2. no, use a cache instead",
+        "3. [bug] the parser drops the second arg",
+    ], log
+    # a bracketed-but-genuine turn survives; the injected ones do not
+    assert "Runtime note" not in log and "Plan mode" not in log, log
+    # long turns are clipped, and an all-injected region logs nothing
+    long = cp._user_turn_log([{"role": "user", "content": "x" * 900}])
+    assert long.endswith("…") and len(long) < 600, long
+    assert cp._user_turn_log([{"role": "user",
+                               "content": "[Runtime note: nothing human here]"}]) == ""
+    # numbering resumes from a prior block's highest entry
+    assert cp._logged_user_turns(log) == 3
+    assert cp._logged_user_turns("no log here") == 0
+
+    # _render must show the distinction to the summarizer instead of `[user]`
+    client = _mk(nx)
+    body = [{"role": "user", "content": "real ask"},
+            {"role": "assistant", "content": "working"},
+            {"role": "user", "content": "[Runtime note: bg job done]"}] * 6
+    cp.compress([{"role": "system", "content": nx.SYSTEM}] + body, auto=False)
+    prompt = client.chat.completions.requests[-1]["messages"][0]["content"]
+    assert "[user] real ask" in prompt, prompt[:400]
+    assert "[harness] [Runtime note: bg job done]" in prompt, prompt[:400]
 
 
 def test_token_target_grows_the_kept_tail(nx_env, monkeypatch):

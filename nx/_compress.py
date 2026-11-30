@@ -30,13 +30,15 @@ from ._openai_client import APIConnectionError
 from ._ansi import C, DIM, RESET
 from ._env import _env_int, _env_float
 from ._logging import _log_event, _llog
-from ._sessions_io import _prune_empty_assistant_messages, _drop_leading_dangling_tool_turns
+from ._sessions_io import (_prune_empty_assistant_messages,
+                           _drop_leading_dangling_tool_turns,
+                           _flatten_message_text)
 from ._ctxreport import _pinned_indexes
 from ._todo import _latest_todo_turn
 from ._plan import _latest_plan_turn
 from ._metrics import _abbr, _record_usage
 from ._prompts import (DIGEST_OPENING_NOTE, DIGEST_SUMMARY_LABEL,
-                       compress_digest_prompt)
+                       DIGEST_USER_LOG_HEADER, compress_digest_prompt)
 from . import _state as st
 from . import TOOLS
 from ._runtime_notes import (  # noqa: F401 (re-exports)
@@ -426,6 +428,67 @@ def _is_summary_msg(msg: Any) -> bool:
     return isinstance(content, str) and bool(_SUMMARY_HEADER_RE.match(content))
 
 
+# Per-entry cap for the harness-written user-turn log (0.176.0). The log
+# outlives the turns it replaces — it is appended to the digest and re-sent on
+# every later request — so each entry is flattened to one line and clipped.
+# 400 chars keeps a demand quotable in full while staying well under the cost
+# of the verbatim turns it replaces (which also carry their tool results).
+COMPRESS_USER_TURN_CHARS = 400
+
+
+def _user_turn_log(msgs: list[dict[str, Any]], start_n: int = 1) -> str:
+    """Verbatim log of the HUMAN turns in `msgs`, numbered from `start_n`.
+
+    Replaces the digest's old model-written ALL USER MESSAGES section. Injected
+    notes are ordinary user-role messages, so a fold transcript cannot tell the
+    model which `[user]` lines came from the human — `is_satellite_message`
+    knows, so the harness writes the list instead of asking for a guess. Empty
+    string when the region holds no human turn (nothing gets appended).
+
+    A steering note WRAPS text the human really typed (`_surfaces.STEER_WRAP`),
+    so it is unwrapped and kept rather than skipped — dropping every satellite
+    would lose a genuine mid-course instruction."""
+    from ._prefix import is_satellite_message
+    from ._surfaces import STEER_WRAP
+    lines: list[str] = []
+    for m in msgs:
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        if is_satellite_message(m):
+            content = m.get("content")
+            if not (isinstance(content, str)
+                    and content.lstrip().startswith(STEER_WRAP)):
+                continue
+            # `STEER_WRAP\n<the human's line>` — keep the human part.
+            text = content.split("\n", 1)[1] if "\n" in content else ""
+        else:
+            text = _flatten_message_text(m, per_msg=COMPRESS_USER_TURN_CHARS)
+        text = (text or "").strip()
+        if text:
+            lines.append(f"{start_n + len(lines)}. {text}")
+    if not lines:
+        return ""
+    return f"{DIGEST_USER_LOG_HEADER}\n" + "\n".join(lines)
+
+
+def _logged_user_turns(content: str) -> int:
+    """Highest entry number in a digest's LAST user-turn log (0 if none).
+
+    A repeat fold logs only its own newly folded turns, so numbering continues
+    across folds instead of restarting; only the newest block is read because
+    each block carries the running maximum. `rfind` + an anchored match means
+    model prose that quotes the header cannot move the counter."""
+    idx = content.rfind(DIGEST_USER_LOG_HEADER)
+    if idx < 0:
+        return 0
+    top = 0
+    for line in content[idx + len(DIGEST_USER_LOG_HEADER):].split("\n"):
+        m = re.match(r"^(\d+)\. ", line)
+        if m:
+            top = max(top, int(m.group(1)))
+    return top
+
+
 def _keep_target_tokens(auto: bool) -> int:
     """Token floor for the kept tail (2.4a): NX_COMPRESS_KEEP_TOKENS when set
     (any fold), else — auto folds with a known window — a quarter of the
@@ -671,9 +734,17 @@ def compress(
     # the bulkiest part of a real session — include them but truncate each one
     # so a single huge read_file doesn't blow up the summary prompt itself.
     def _render(msgs: list[dict[str, Any]]) -> str:
+        from ._prefix import is_satellite_message
         out = []
         for m in msgs:
-            role = m.get("role", "?")
+            # Injected notes are user-role, so role alone would show them to the
+            # summarizer as `[user]` — which invites the digest to attribute
+            # harness machinery to the human (in PENDING TASKS or LEARNED RULES,
+            # not just the turn log). Label them `[harness]`, the same word the
+            # terminal breadcrumbs use, so the distinction survives into the
+            # prompt instead of being re-derived from the template's prose.
+            role = ("harness" if is_satellite_message(m)
+                    else m.get("role", "?"))
             content = m.get("content")
             if content is None and m.get("tool_calls"):
                 # assistant tool-call turn — show the calls so the summary knows what ran
@@ -771,8 +842,14 @@ def compress(
     #   line 2  DIGEST_OPENING_NOTE — what the digest IS, stated once per fold.
     #   line 3  the `Summary:` label, so the body's numbered sections read the
     #           same in every digest nx has ever written.
+    #   after   the harness-written USER TURN LOG (0.176.0), built from the
+    #           folded region only, so a repeat fold logs just its own new human
+    #           turns and numbering continues where the last block stopped.
     header = (f"[Compressed context — {summarized_n} earlier turns summarized; "
               f"last {len(tail)} turns kept verbatim]")
+    log = _user_turn_log(head, start_n=1 if prior_summary is None
+                         else _logged_user_turns(prior_summary.get("content") or "") + 1)
+    body = f"{summary}\n\n{log}" if log else summary
     if prior_summary is not None:
         # 2.4b — append-only reuse: the fresh digest extends the existing
         # summary turn instead of replacing it. The message's earlier bytes
@@ -783,11 +860,11 @@ def compress(
         # re-spend those bytes on every fold.
         continuation = (f"[Compressed context — {summarized_n} more turns "
                         f"summarized; last {len(tail)} turns kept verbatim]\n"
-                        f"{DIGEST_SUMMARY_LABEL}\n{summary}")
+                        f"{DIGEST_SUMMARY_LABEL}\n{body}")
         prior_summary["content"] = f"{prior_summary['content']}\n\n{continuation}"
         new_mid = [prior_summary]
     else:
-        content = f"{header}\n{DIGEST_OPENING_NOTE}\n\n{DIGEST_SUMMARY_LABEL}\n{summary}"
+        content = f"{header}\n{DIGEST_OPENING_NOTE}\n\n{DIGEST_SUMMARY_LABEL}\n{body}"
         new_mid = [{"role": "user", "content": content, "_digest": True}]
     # Phase 2 ledger: counts + 0-based PRE-compression indexes only (no text).
     # Computed from the final partition, BEFORE the splice below overwrites

@@ -71,7 +71,10 @@ def reducer_system_prompt(max_evidence_items: int, max_quote_chars: int) -> str:
 # auto-compress, the overflow-tier ladder, the async fold, oc-compact) because
 # all of them route through _compress.compress(). Nothing parses the numbered
 # sections — append rather than renumber when adding one, so digests written by
-# different nx versions in one long-lived session stay easy to compare.
+# different nx versions in one long-lived session stay easy to compare. (0.176.0
+# renumbered once, 11 -> 10, dropping the model-written ALL USER MESSAGES in
+# favour of the harness-written user-turn log; a digest that spans that version
+# therefore shows both a 11-section block and a 10-section one.)
 #
 # What the HARNESS writes (not the model) is the digest message's first line,
 # `[Compressed context — N earlier turns summarized; last M turns kept
@@ -88,6 +91,18 @@ DIGEST_OPENING_NOTE = (
 
 DIGEST_SUMMARY_LABEL = "Summary:"
 
+# Header of the human-turn log the HARNESS writes after the model's sections
+# (0.176.0). Section 8 used to ask the model to condense the user's turns and
+# guess which were genuine — but injected notes are user-role messages, so the
+# fold transcript shows them as `[user]` and the model had to re-derive from
+# prose what the harness knows exactly. _compress._user_turn_log() writes it
+# verbatim instead: deterministic, testable, and impossible to hallucinate.
+# The scanner matches this exact text, so it is load-bearing for numbering
+# continuity across folds (_logged_user_turns) — reword it and the next fold
+# re-numbers the log from 1.
+DIGEST_USER_LOG_HEADER = ("--- USER TURN LOG (verbatim, harness-generated; "
+                          "do not restate) ---")
+
 COMPRESS_DIGEST_PROMPT = (
     "You write the handoff digest that replaces the earlier part of a coding-"
     "agent session after context compression. The next turn sees ONLY this "
@@ -95,7 +110,9 @@ COMPRESS_DIGEST_PROMPT = (
     "and work must continue as if nothing had been forgotten.\n\n"
     "Output every numbered section below, in order, with content under each "
     "heading. No preamble before the first heading, no closing remarks after "
-    "the last.\n\n"
+    "the last. The harness appends its own verbatim USER TURN LOG after your "
+    "sections — do not reproduce it, and never attribute a bracketed harness "
+    "note to the user.\n\n"
     "1. PRIMARY REQUEST AND INTENT — what the user asked for, in their terms, "
     "plus every constraint and preference they stated (tone, style, tooling, "
     "and explicit do/don't rules). Quote their wording wherever the exact "
@@ -122,18 +139,13 @@ COMPRESS_DIGEST_PROMPT = (
     "repeats a past mistake. ALSO call memory_write yourself for the "
     "cross-session ones (gotchas, decisions, durable user preferences) — this "
     "digest serves the next session, a memory note serves every future one.\n"
-    "8. ALL USER MESSAGES — every genuine user turn in order, one line each, "
-    "condensed to its demand (verbatim wherever the wording matters). Skip "
-    "harness injections: a turn that opens with a bracketed note "
-    "([Runtime note: ...], [Project instructions ...], the delegation/web/PTC "
-    "notes) is machinery, not the user.\n"
-    "9. PENDING TASKS — everything asked for and not yet done, including "
+    "8. PENDING TASKS — everything asked for and not yet done, including "
     "things the agent promised, deferred follow-ups, and the current todo "
     "state.\n"
-    "10. CURRENT WORK — the exact state at the cut: what was in flight, which "
+    "9. CURRENT WORK — the exact state at the cut: what was in flight, which "
     "files were mid-edit, the test/lint results actually observed (what "
     "passed, what failed), and the exact commands to re-run to reproduce it.\n"
-    "11. NEXT STEP — the single next concrete action, derived from section 10, "
+    "10. NEXT STEP — the single next concrete action, derived from section 9, "
     "with a short verbatim quote of the request it serves so it cannot be "
     "reinterpreted.\n\n"
     "Rules:\n"

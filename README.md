@@ -112,8 +112,9 @@ Full annotated example: [`sources.example.env`](sources.example.env).
 - **Auto-compression** — long conversations are summarized as they grow, so the
   context window stays yours. Every fold writes the same numbered handoff digest
   (request, concepts, files, errors and fixes, decisions and why, learned
-  rules, all user messages, pending work, next step), so a compressed session
-  continues without re-asking or re-deriving anything.
+  rules, pending work, next step), plus a verbatim log of your own turns that
+  nx writes itself — so a compressed session continues without re-asking,
+  re-deriving, or putting words in your mouth.
 - **Web search** — SearXNG-backed, with an installer for a loopback-only
   instance (`nx setup`).
 - **Batch mode** — `nx run` executes task files headlessly, in parallel.

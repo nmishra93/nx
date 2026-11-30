@@ -676,7 +676,17 @@ def test_is_satellite_message_covers_every_injected_block_not_bracketed_user_tex
         "[User pressed Esc at a tool approval prompt and returned to chat]",  # _turn.py:771
         "[User hard-cancelled this turn (double Esc / Ctrl+C).]",  # _turn.py:781
         "[User interrupted your previous response with Esc.]",   # _turn.py:771
+        "[Auto-continuation: one of your background jobs (a detached command "
+        "or an async sub-agent) finished while you were idle]",   # _autowake.py:76
     ]
+    # every wake instruction _autowake actually injects must be recognised —
+    # a reworded wake that drops the marker would otherwise leak back in as a
+    # user turn, straight from the producer rather than a hand-written sample
+    from nx import _autowake
+    for tmpl in (_autowake.WAKE_INSTRUCTION,
+                 _autowake.CAMPAIGN_WAKE_INSTRUCTION,
+                 _autowake.STALL_WAKE_INSTRUCTION):
+        assert sat({"role": "user", "content": tmpl}), tmpl[:60]
     for text in injected:
         assert sat({"role": "user", "content": text}), text
     for text in ["[bug] the parser drops the second arg", "[1/3] step one",
@@ -686,7 +696,7 @@ def test_is_satellite_message_covers_every_injected_block_not_bracketed_user_tex
     assert not sat({"role": "assistant", "content": "[Saved memories"})
     assert not sat({"role": "user", "content": [{"type": "text"}]})
     assert not sat("not a dict")
-    assert len(SATELLITE_MARKERS) == 6
+    assert len(SATELLITE_MARKERS) == 7
 
 
 def test_render_transcript_for_memory_drops_satellite_blocks_keeps_bracketed_user():

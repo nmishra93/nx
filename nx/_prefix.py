@@ -110,6 +110,17 @@ def is_prefix_note(msg: Any) -> bool:
 #   [User pressed Esc         nx/_turn.py:771 and nx/_turn_toolcalls.py:312.
 #   [User hard-cancelled      nx/_turn.py:781 and nx/_turn_toolcalls.py:323.
 #   [User interrupted         nx/_turn.py:781 (Esc mid-stream).
+#   [Auto-continuation:       nx/_autowake.py:76/89/114 (WAKE_INSTRUCTION,
+#                             CAMPAIGN_WAKE_INSTRUCTION, STALL_WAKE_INSTRUCTION),
+#                             appended as a user turn at nx/_repl.py:529 and
+#                             nx/_batch.py:824. A wake is the harness resuming
+#                             its own plan, not the user speaking: it must not
+#                             count as a user turn, reach /memory save, get
+#                             indexed into the FTS body, or land in the
+#                             compress digest's USER TURN LOG (0.176.0). Adding
+#                             it here fixes all four at once; no wake/streak
+#                             logic reads this predicate, so the wake loop
+#                             itself is unaffected.
 # The prefix notes above (PREFIX_MARKERS) cover the AGENTS.md note
 # (nx/_agents.py:42), the memory index note (nx/_memory_note.py:31/135-140,
 # including the MEMORY_NOTE_CLEARED variant at :36-38), the orientation note
@@ -128,6 +139,7 @@ SATELLITE_MARKERS = (
     "[User pressed Esc",
     "[User hard-cancelled",
     "[User interrupted",
+    "[Auto-continuation:",
 )
 
 

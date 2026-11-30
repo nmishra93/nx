@@ -507,6 +507,7 @@ def test_user_turn_log_separates_the_human_from_the_harness(nx_env):
         {"role": "user", "content": "make the parser faster"},
         {"role": "user", "content": "[Runtime note: a command you ran just backgrounded]"},
         {"role": "user", "content": f"{STEER_WRAP}\nno, use a cache instead"},
+        {"role": "user", "content": "[Auto-continuation: a background job finished]"},
         {"role": "user", "content": "[Plan mode active — goal: ship it]"},
         {"role": "user", "content": "[bug] the parser drops the second arg"},
         {"role": "assistant", "content": "on it"},
@@ -517,8 +518,11 @@ def test_user_turn_log_separates_the_human_from_the_harness(nx_env):
         "2. no, use a cache instead",
         "3. [bug] the parser drops the second arg",
     ], log
-    # a bracketed-but-genuine turn survives; the injected ones do not
-    assert "Runtime note" not in log and "Plan mode" not in log, log
+    # a bracketed-but-genuine turn survives; the injected ones (incl. an
+    # auto-continuation wake, which is the harness resuming its own plan)
+    # are not the human speaking
+    for leak in ("Runtime note", "Plan mode", "Auto-continuation"):
+        assert leak not in log, leak
     # long turns are clipped, and an all-injected region logs nothing
     long = cp._user_turn_log([{"role": "user", "content": "x" * 900}])
     assert long.endswith("…") and len(long) < 600, long

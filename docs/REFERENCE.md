@@ -1450,7 +1450,9 @@ titles ride the plain newest-first list as before.
 
 nx injects its own text into the transcript as ordinary user-role messages — the
 saved-memories index note, the orientation/delegation notes, `[Runtime note: …]`,
-plan-mode and cancel notices. Role alone can't identify them, so `_prefix.is_satellite_message`
+plan-mode and cancel notices, and `[Auto-continuation: …]` wake instructions
+(0.177.0 — a wake is the harness resuming its own plan, not the user speaking, so
+it must not count as a user turn or reach the digest's USER TURN LOG). Role alone can't identify them, so `_prefix.is_satellite_message`
 is the one shared predicate (an explicit marker list, never "starts with `[`", so a
 genuine `[bug] …` user message still counts). Every distiller and every full-text
 body builder applies it: `/memory save`'s transcript no longer feeds the model its

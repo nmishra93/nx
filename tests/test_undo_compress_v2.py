@@ -431,6 +431,54 @@ def test_digest_is_reused_append_only(nx_env):
     assert "fake summary of the conversation" not in prompt, "old digest not re-summarized"
 
 
+def test_digest_writes_the_standardized_structure(nx_env):
+    """0.175.0: one standard digest shape for every fold path.
+
+    Harness framing first (counts header, opening note, `Summary:` label), then
+    the model's numbered sections from the shared COMPRESS_DIGEST_PROMPT. The
+    first line is load-bearing — both _SUMMARY_HEADER_RE copies anchor with ^,
+    and a miss makes a post-fold save look like a fork."""
+    import re
+
+    nx, tmp = nx_env
+    client = _mk(nx)
+    from nx import _compress as cp
+    from nx import _prompts as P
+    from nx import _sessions_fs
+    msgs = [{"role": "system", "content": nx.SYSTEM}] + [
+        {"role": "user" if j % 2 == 0 else "assistant", "content": f"turn {j // 2}"}
+        for j in range(20)]
+    assert cp.compress(msgs, auto=False) is not None
+
+    digest = msgs[1]["content"]
+    lines = digest.split("\n")
+    assert lines[0].startswith("[Compressed context — ")
+    assert cp._SUMMARY_HEADER_RE.match(digest)
+    assert _sessions_fs._SUMMARY_HEADER_RE.match(digest), "both regex copies match"
+    assert lines[1] == P.DIGEST_OPENING_NOTE
+    assert lines[2] == ""
+    assert lines[3] == P.DIGEST_SUMMARY_LABEL
+
+    # the fold prompt asks for exactly the 11 canonical sections, in order
+    prompt = client.chat.completions.requests[-1]["messages"][0]["content"]
+    assert re.findall(r"(?m)^(\d+)\. ", prompt) == [str(n) for n in range(1, 12)]
+    for head in ("PRIMARY REQUEST AND INTENT", "KEY TECHNICAL CONCEPTS",
+                 "FILES AND CODE SECTIONS", "ERRORS AND FIXES", "PROBLEM SOLVING",
+                 "DECISIONS AND WHY", "LEARNED RULES AND PRECEDENCE",
+                 "ALL USER MESSAGES", "PENDING TASKS", "CURRENT WORK", "NEXT STEP"):
+        assert head in prompt, head
+    assert "memory_write" in prompt, "the digest still nudges cross-session notes"
+
+    # a repeat fold appends: its own counts line + label, never a 2nd opening note
+    msgs += [{"role": "user" if j % 2 == 0 else "assistant", "content": f"more {j // 2}"}
+             for j in range(20)]
+    assert cp.compress(msgs, auto=False) is not None
+    grown = msgs[1]["content"]
+    assert grown.count(P.DIGEST_OPENING_NOTE) == 1, "opening note stated once per digest"
+    assert grown.count(P.DIGEST_SUMMARY_LABEL) == 2, "one label per fold"
+    assert cp._SUMMARY_HEADER_RE.match(grown)
+
+
 def test_token_target_grows_the_kept_tail(nx_env, monkeypatch):
     nx, tmp = nx_env
     _mk(nx)

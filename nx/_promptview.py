@@ -42,6 +42,8 @@ _SATELLITES: list[tuple[str, str, str]] = [
     ("REDUCER_SYSTEM_PROMPT", "evidence reducer",
      "one-off call per long build/test log"),
     ("DESC_SYSTEM", "session describer", "one-off call, once per session"),
+    ("COMPRESS_DIGEST_PROMPT", "compression digest",
+     "one-off call per /compress, auto-compress, and overflow fold"),
     ("SUBAGENT_SYSTEM", "sub-agent (read-only)", "per read-only sub-agent call"),
     ("SUBAGENT_WRITE_SYSTEM", "sub-agent (write)", "per write-scope sub-agent call"),
     ("SUBAGENT_IMPLEMENT_SYSTEM", "sub-agent (implementer)",

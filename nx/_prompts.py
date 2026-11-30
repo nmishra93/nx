@@ -66,6 +66,98 @@ def reducer_system_prompt(max_evidence_items: int, max_quote_chars: int) -> str:
             .replace("{max_quote_chars}", str(max_quote_chars)))
 
 
+# --- compression digest (0.175.0) -------------------------------------------
+# The one handoff-digest template, shared by every fold path (manual /compress,
+# auto-compress, the overflow-tier ladder, the async fold, oc-compact) because
+# all of them route through _compress.compress(). Nothing parses the numbered
+# sections — append rather than renumber when adding one, so digests written by
+# different nx versions in one long-lived session stay easy to compare.
+#
+# What the HARNESS writes (not the model) is the digest message's first line,
+# `[Compressed context — N earlier turns summarized; last M turns kept
+# verbatim]`, pinned by _compress._SUMMARY_HEADER_RE and _sessions_fs's copy
+# for the session-merge contract. DIGEST_OPENING_NOTE goes on line 2 — never
+# line 1, and never re-interpolated with per-session state (byte-stability).
+DIGEST_OPENING_NOTE = (
+    "This session is being continued from an earlier conversation whose "
+    "earlier portion was summarized to free context. The digest below covers "
+    "that summarized portion; the most recent turns are kept verbatim after "
+    "it. Continue from here without re-asking or re-deriving anything it "
+    "states."
+)
+
+DIGEST_SUMMARY_LABEL = "Summary:"
+
+COMPRESS_DIGEST_PROMPT = (
+    "You write the handoff digest that replaces the earlier part of a coding-"
+    "agent session after context compression. The next turn sees ONLY this "
+    "digest plus the recent turns kept verbatim: whatever you omit is gone, "
+    "and work must continue as if nothing had been forgotten.\n\n"
+    "Output every numbered section below, in order, with content under each "
+    "heading. No preamble before the first heading, no closing remarks after "
+    "the last.\n\n"
+    "1. PRIMARY REQUEST AND INTENT — what the user asked for, in their terms, "
+    "plus every constraint and preference they stated (tone, style, tooling, "
+    "and explicit do/don't rules). Quote their wording wherever the exact "
+    "words carry the requirement.\n"
+    "2. KEY TECHNICAL CONCEPTS — the vocabulary needed to act without "
+    "re-looking things up: languages, libraries, models, protocols, formats, "
+    "exact flags, config keys, version numbers this work depends on.\n"
+    "3. FILES AND CODE SECTIONS — every file read, created, modified, or "
+    "generated (scripts and scratch artifacts included), one per line: path — "
+    "what happened to it and why it matters. Quote only the signature or line "
+    "the work turns on, never a whole file.\n"
+    "4. ERRORS AND FIXES — each error hit, its root cause, and the fix that "
+    "landed. Mark failed approaches CLOSED with the reason, so nobody retries "
+    "them.\n"
+    "5. PROBLEM SOLVING — problems worked through and where each stands: "
+    "solved, in progress, or blocked, with the reasoning that got there.\n"
+    "6. DECISIONS AND WHY — every decision with its rationale and the "
+    "alternatives REJECTED and why. These are settled; they must not be "
+    "re-litigated after compression.\n"
+    "7. LEARNED RULES AND PRECEDENCE — corrections, gotchas, and lessons the "
+    "user or the environment taught during this session, each written as an "
+    "imperative rule (\"never do X when Y\", \"user prefers Z\"), even if it "
+    "appeared only in passing. These outrank brevity: dropping one silently "
+    "repeats a past mistake. ALSO call memory_write yourself for the "
+    "cross-session ones (gotchas, decisions, durable user preferences) — this "
+    "digest serves the next session, a memory note serves every future one.\n"
+    "8. ALL USER MESSAGES — every genuine user turn in order, one line each, "
+    "condensed to its demand (verbatim wherever the wording matters). Skip "
+    "harness injections: a turn that opens with a bracketed note "
+    "([Runtime note: ...], [Project instructions ...], the delegation/web/PTC "
+    "notes) is machinery, not the user.\n"
+    "9. PENDING TASKS — everything asked for and not yet done, including "
+    "things the agent promised, deferred follow-ups, and the current todo "
+    "state.\n"
+    "10. CURRENT WORK — the exact state at the cut: what was in flight, which "
+    "files were mid-edit, the test/lint results actually observed (what "
+    "passed, what failed), and the exact commands to re-run to reproduce it.\n"
+    "11. NEXT STEP — the single next concrete action, derived from section 10, "
+    "with a short verbatim quote of the request it serves so it cannot be "
+    "reinterpreted.\n\n"
+    "Rules:\n"
+    "- FIDELITY: do not rediscover, re-derive, or re-negotiate sections 1, 6, "
+    "or 7. Report only what the transcript shows. Write None for an empty "
+    "section instead of inventing plausible content, and never claim a "
+    "verification, command result, or file edit that is not in the "
+    "transcript.\n"
+    "- Drop raw tool dumps, full file contents, and verbose back-and-forth; "
+    "keep the decisions, rules, and state that came out of them.\n"
+    "- Prefer specifics to narrative: paths, names, numbers, commands.\n"
+    "- Write in the same language as the conversation.\n\n"
+    "---\n{transcript}\n---"
+)
+
+
+def compress_digest_prompt(transcript: str) -> str:
+    """COMPRESS_DIGEST_PROMPT with the rendered transcript substituted.
+    Token substitution, not str.format — same reason as reducer_system_prompt: "
+    "the payload must survive byte-for-byte and {} in transcripts would raise "
+    "under format."""
+    return COMPRESS_DIGEST_PROMPT.replace("{transcript}", transcript)
+
+
 DESC_SYSTEM = (
     "You summarize coding-agent conversations into one short line. "
     "Given the transcript, reply with ONLY a single line of at most 70 "

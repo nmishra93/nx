@@ -110,7 +110,10 @@ Full annotated example: [`sources.example.env`](sources.example.env).
 - **Multi-source switching** — define several OpenAI-compatible endpoints
   (`NX_SOURCES`) and switch between them with `/source` mid-session.
 - **Auto-compression** — long conversations are summarized as they grow, so the
-  context window stays yours.
+  context window stays yours. Every fold writes the same numbered handoff digest
+  (request, concepts, files, errors and fixes, decisions and why, learned
+  rules, all user messages, pending work, next step), so a compressed session
+  continues without re-asking or re-deriving anything.
 - **Web search** — SearXNG-backed, with an installer for a loopback-only
   instance (`nx setup`).
 - **Batch mode** — `nx run` executes task files headlessly, in parallel.

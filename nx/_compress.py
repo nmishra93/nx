@@ -35,6 +35,8 @@ from ._ctxreport import _pinned_indexes
 from ._todo import _latest_todo_turn
 from ._plan import _latest_plan_turn
 from ._metrics import _abbr, _record_usage
+from ._prompts import (DIGEST_OPENING_NOTE, DIGEST_SUMMARY_LABEL,
+                       compress_digest_prompt)
 from . import _state as st
 from . import TOOLS
 from ._runtime_notes import (  # noqa: F401 (re-exports)
@@ -688,37 +690,10 @@ def compress(
                 out.append(f"[{role}] {(content or '')[:2000]}")
         return "\n\n".join(out)
 
-    summary_prompt = (
-        "Summarize the following conversation history into a handoff digest that "
-        "lets work continue as if nothing was forgotten.\n\n"
-        "MUST preserve, as labeled sections:\n"
-        "1. GOAL — the original user request, verbatim constraints and "
-        "preferences the user stated (tone, style, \"do/don't\" rules).\n"
-        "2. DECISIONS — every decision made and WHY (rejected alternatives "
-        "included); these must not be re-litigated after compression.\n"
-        "3. LEARNED RULES / PRECEDENCE — corrections, gotchas, and lessons the "
-        "user or the environment taught during this session (e.g. \"tool X fails "
-        "when Y\", \"user prefers Z\"). Copy each as an imperative rule, even if "
-        "it appeared in passing. These outrank brevity: losing one silently "
-        "repeats a past mistake. Also call memory_write yourself for "
-        "cross-session lessons (gotchas, decisions, durable user "
-        "preferences) — the digest serves the next session; a memory note "
-        "serves all future ones.\n"
-        "4. STATE — current in-progress work: exact commands to re-run, test "
-        "status (what passed/failed), pending todos and the next concrete "
-        "step. Under FILES, list every file path touched, created, or "
-        "generated this session (scripts, scratch outputs, artifacts), one per "
-        "line, with a few words on what happened to it.\n"
-        "5. OPEN QUESTIONS — unresolved questions and things awaiting the user.\n\n"
-        "CRITICAL: Do NOT rediscover or re-derive GOAL, DECISIONS, or LEARNED RULES. "
-        "Refer directly to the preserved sections above; never invent alternatives, "
-        "repeat corrected mistakes, or override stated user rules. The digest's "
-        "purpose is continuity, not re-negotiation.\n"
-        "Drop: raw tool outputs, full file contents, verbose back-and-forth.\n"
-        "Write in the same language as the conversation. Output ONLY the "
-        "summary, no preamble.\n\n"
-        f"---\n{_render(head)}\n---"
-    )
+    # 0.175.0: the digest template is the shared COMPRESS_DIGEST_PROMPT (see
+    # _prompts.py) — the one structure every fold path (manual, auto, overflow
+    # tiers, async, oc-compact) writes, because they all route through here.
+    summary_prompt = compress_digest_prompt(_render(head))
 
     payload = [{"role": "user", "content": summary_prompt}]
     # 2.4d: route the fold to a cheaper endpoint when configured; the summary
@@ -788,19 +763,32 @@ def compress(
             print(f"{C.ERROR}  ✗ compress returned empty summary — context unchanged{RESET}")
         return None
 
+    # Digest shape (0.175.0), standardized across folds:
+    #   line 1  the machine counts header — MUST stay at offset 0: both
+    #           _SUMMARY_HEADER_RE and _sessions_fs's copy anchor with ^, and a
+    #           miss makes a post-fold save look like a fork, resurrecting the
+    #           compressed history (unbounded store growth).
+    #   line 2  DIGEST_OPENING_NOTE — what the digest IS, stated once per fold.
+    #   line 3  the `Summary:` label, so the body's numbered sections read the
+    #           same in every digest nx has ever written.
+    header = (f"[Compressed context — {summarized_n} earlier turns summarized; "
+              f"last {len(tail)} turns kept verbatim]")
     if prior_summary is not None:
         # 2.4b — append-only reuse: the fresh digest extends the existing
         # summary turn instead of replacing it. The message's earlier bytes
         # stay identical (cache-safe); the frozen first line keeps the
-        # _SUMMARY_HEADER_RE session-merge contract; each continuation carries
-        # its own counts line for the model's benefit.
+        # _SUMMARY_HEADER_RE session-merge contract. A repeat fold carries its
+        # own counts line + label but NOT a second opening note: the one at
+        # line 2 already describes the whole message, and repeating it would
+        # re-spend those bytes on every fold.
         continuation = (f"[Compressed context — {summarized_n} more turns "
-                        f"summarized; last {len(tail)} turns kept verbatim]\n{summary}")
+                        f"summarized; last {len(tail)} turns kept verbatim]\n"
+                        f"{DIGEST_SUMMARY_LABEL}\n{summary}")
         prior_summary["content"] = f"{prior_summary['content']}\n\n{continuation}"
         new_mid = [prior_summary]
     else:
-        header = f"[Compressed context — {summarized_n} earlier turns summarized; last {len(tail)} turns kept verbatim]"
-        new_mid = [{"role": "user", "content": f"{header}\n\n{summary}", "_digest": True}]
+        content = f"{header}\n{DIGEST_OPENING_NOTE}\n\n{DIGEST_SUMMARY_LABEL}\n{summary}"
+        new_mid = [{"role": "user", "content": content, "_digest": True}]
     # Phase 2 ledger: counts + 0-based PRE-compression indexes only (no text).
     # Computed from the final partition, BEFORE the splice below overwrites
     # `messages` (the indexes must refer to the pre-compression list). Only the

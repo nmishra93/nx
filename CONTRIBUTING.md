@@ -123,12 +123,23 @@ AGENTS.md. Beyond the schema itself:
   per-turn floor): `nx/_prompts.py` is the single home — `RISK_SYSTEM`,
   `REDUCER_SYSTEM_PROMPT` (built via `reducer_system_prompt()`, which fills
   the caps by token replacement — the prompt's JSON braces must survive, so
-  never `str.format` it), `DESC_SYSTEM`, `SUBAGENT_SYSTEM`,
+  never `str.format` it), `DESC_SYSTEM`, `COMPRESS_DIGEST_PROMPT` (the one
+  handoff-digest template every fold path writes — `/compress`, auto-compress,
+  the overflow tiers, the async fold — reached through
+  `compress_digest_prompt()`, also token replacement), `SUBAGENT_SYSTEM`,
   `SUBAGENT_WRITE_SYSTEM`. Edit the constant there; the consuming module
   re-exports it, so existing imports keep working. Keep every constant
   interpolation-free at module level (no session state, no env reads in the
   string) — the same byte-stability discipline `_prefix.py` enforces for the
   main `SYSTEM`.
+- Register a new satellite in `_promptview._SATELLITES` so `/prompt` shows it
+  (an unregistered constant is silently skipped). Nothing parses the digest's
+  numbered sections — only the first line of the digest MESSAGE is machine-read
+  (both `_SUMMARY_HEADER_RE` copies anchor with `^`, and a miss makes a
+  post-fold save look like a fork, resurrecting compressed turns) — so section
+  wording is free to change. Prefer appending sections over renumbering
+  anyway: a long-lived session holds digests written by several nx versions,
+  and matching numbers keep those digests easy for the model to compare.
 - **The main `SYSTEM`** stays in `nx/__init__.py` (see AGENTS.md: it is
   load-bearing on the per-turn token floor and its exact bytes are pinned as
   the prompt-cache head). Editing it requires re-checking

@@ -533,6 +533,12 @@ def _chatbox_raw(initial: str = "", history: list[str] | None = None,
     buf = initial.split("\n") if initial else [""]
     row, col = len(buf) - 1, len(buf[-1])
     h_idx = len(history)
+    # The line the user was typing when they first left it to browse history,
+    # as (text, row, col). bash/readline stash it and hand it back when Down
+    # returns to the bottom; without it, one mis-pressed Up followed by Down
+    # silently destroyed a half-typed prompt (load_from_history overwrites
+    # `buf` in place). Local to one prompt, so it dies with the submission.
+    draft: tuple[str, int, int] | None = None
     rendered_lines = 0
     cursor_line = 0
     last_width: int | None = None  # column count of the last painted frame
@@ -841,6 +847,16 @@ def _chatbox_raw(initial: str = "", history: list[str] | None = None,
         row = len(buf) - 1
         col = len(buf[-1])
 
+    def restore_draft() -> None:
+        """Put the stashed draft back (see `draft`), cursor included."""
+        nonlocal row, col
+        if draft is None:
+            load_from_history("")
+            return
+        buf[:] = draft[0].split("\n") if draft[0] else [""]
+        row = min(draft[1], len(buf) - 1)
+        col = min(draft[2], len(buf[row]))
+
     def word_right() -> None:
         nonlocal row, col
         line = buf[row]
@@ -868,7 +884,7 @@ def _chatbox_raw(initial: str = "", history: list[str] | None = None,
             col -= 1
 
     def handle_escape(seq: str) -> str | None:
-        nonlocal row, col, h_idx, sel_idx
+        nonlocal row, col, h_idx, sel_idx, draft
         if seq.startswith("[200~"):
             paste = seq[5:]
             while "\x1b[201~" not in paste:
@@ -882,15 +898,25 @@ def _chatbox_raw(initial: str = "", history: list[str] | None = None,
             if current_matches:
                 sel_idx = (sel_idx - 1) % len(current_matches)
             elif history and h_idx > 0:
+                if h_idx == len(history):
+                    # Leaving the bottom: `buf` holds the user's own line, so
+                    # (re)stash unconditionally — restashing is what makes
+                    # Up, Down, keep typing, Up again keep the *latest* text.
+                    draft = ("\n".join(buf), row, col)
                 h_idx -= 1
                 load_from_history(history[h_idx])
             return
         if seq in ("[B", "OB"):
             if current_matches:
                 sel_idx = (sel_idx + 1) % len(current_matches)
-            elif history and h_idx < len(history):
+            elif h_idx == len(history) - 1:
+                # Back to the bottom of the list: the user's own draft, not
+                # the empty string the old code painted over it with.
                 h_idx += 1
-                load_from_history("" if h_idx == len(history) else history[h_idx])
+                restore_draft()
+            elif h_idx < len(history) - 1:
+                h_idx += 1
+                load_from_history(history[h_idx])
             return
         # PageUp/PageDown: jump a whole dropdown window at a time (clamped,
         # not wrapping) so long model lists stay browsable.

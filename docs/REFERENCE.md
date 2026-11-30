@@ -745,7 +745,9 @@ In the REPL input box:
   **Home/End** jump to line start/end; **Ctrl+U** clears the line;
   **Ctrl+C** cancels. History persists across runs (last `NX_HISTORY_LINES`
   submissions, no slash commands) — Up on a fresh `nx` reaches earlier
-  runs' prompts.
+  runs' prompts. What you were typing is kept while you browse: Down back
+  past the newest entry restores it (with the cursor where you left it), so
+  a mis-pressed Up costs nothing.
 - **Shift+Tab** toggles YOLO mode (mirrors `/yolo`), shown live in the box
   border — also works at an approval prompt.
 - **Tab** accepts the highlighted completion.

@@ -393,8 +393,13 @@ def _capture_steering_byte(fd: int, c: bytes) -> None:
             line = steer_partial()
             if line.strip():
                 queue_steering(line)
-                sys.stdout.write(f"\r{DIM}  ▸ steered: {line.strip()[:60]}{RESET}\n")
-                sys.stdout.flush()
+                # Under the console write lock: the watcher thread's raw write
+                # can interleave with a spinner frame or repaint otherwise
+                # (0.178.1 tear class).
+                from ._surfaces import write_lock
+                with write_lock():
+                    sys.stdout.write(f"\r{DIM}  ▸ steered: {line.strip()[:60]}{RESET}\n")
+                    sys.stdout.flush()
             set_steer_partial("")
             return
         if c in (b"\x7f", b"\x08"):

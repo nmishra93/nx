@@ -503,7 +503,12 @@ def _repl() -> None:
                 from ._todo import _plan_revision
                 st._WAKE_STALL_REVISION = _plan_revision()  # pyrefly: ignore[bad-assignment]  # dynamic st-module attribute
             user = _m._autowake.wake_instruction()
-            print(f"{DIM}  "
+            # Under the console write lock (via cprint): a bare print() is two
+            # unlocked writes (text, then "\n"), and a concurrent spinner
+            # frame's CLEAR_LINE landing between them tore this banner in half
+            # mid-word and fused its tail with the next footer row.
+            from ._render import commit_line
+            commit_line(f"{DIM}  "
                   + ("▸ plan stalled — auto-continuing" if _stall_wake
                      else "▸ background job finished — auto-continuing")
                   + f"{RESET}")
@@ -574,13 +579,14 @@ def _repl() -> None:
                 try:
                     _ts.stop()
                 except Exception:
-                    sys.stdout.write(CLEAR_LINE)
-                    sys.stdout.flush()
-            print(f"{DIM}  ^C interrupted{RESET}")
+                    from ._render import commit_line
+                    commit_line(CLEAR_LINE)
+            commit_line(f"{DIM}  ^C interrupted{RESET}")
             state.session_dirty = True
             _save_current(state)
         except Exception as e:
-            print(f"{DIM}  turn failed: {e}{RESET}")
+            from ._render import commit_line
+            commit_line(f"{DIM}  turn failed: {e}{RESET}")
         finally:
             st._TURN_ACTIVE = False
             # Race guard: a note staged by a worker thread AFTER this turn's

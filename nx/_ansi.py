@@ -39,9 +39,16 @@ discipline, 0.134.0). The single replacement for ad-hoc `print()` calls in
 REPL feedback paths: same bytes as `print(text)` (caller keeps its own
 DIM/RESET decoration) but flushed like the live-render path expects, so a
 notice never interleaves torn with the spinner/live region. Phase B moves
-this to `_render.py` as `notice(level, text)` with role colors."""
-    sys.stdout.write(text + "\n")
-    sys.stdout.flush()
+this to `_render.py` as `notice(level, text)` with role colors.
+
+The write goes through the console `write_lock()` (not the old raw
+`sys.stdout.write`): an unlocked write can interleave with the spinner
+thread's CLEAR_LINE mid-print and tear the line (same class as the
+0.178.1 wake-banner tear)."""
+    from ._surfaces import write_lock
+    with write_lock():
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
 
 
 def warn(text: str) -> None:
@@ -787,8 +794,8 @@ class LifeSpinner:
             # never lands on a half-drawn bar. Under an open region Live there
             # is nothing to wipe: every frame is a committed console line.
             if not _region_live_open():
-                sys.stdout.write(CLEAR_LINE)
-                sys.stdout.flush()
+                from ._render import emit
+                emit(CLEAR_LINE, inplace=True)
             self._done.set()
 
     def start(self) -> None:
@@ -825,7 +832,7 @@ class LifeSpinner:
         if getattr(self, "_static_line", None) is not None:
             self._static_line = None
             if not _region_live_open():
-                sys.stdout.write(CLEAR_LINE)
-                sys.stdout.flush()
+                from ._render import emit
+                emit(CLEAR_LINE, inplace=True)
 
 

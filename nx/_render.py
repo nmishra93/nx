@@ -123,14 +123,24 @@ def emit(text: str = "", *, inplace: bool = False, end: str = "\n") -> None:
     * no Live — an in-place line is a raw `sys.stdout.write` + flush (the
       classic byte-identical repaint), anything else is a plain `print`.
 
-    Both branches take `_rich.cprint`'s `write_lock()` on the Live path; the
-    raw path needs no lock (it is the pre-0.128 behaviour).
+    Both branches take `_surfaces.write_lock()` — including the raw path:
+    an unlocked raw write can interleave with another writer's buffered
+    text (the spinner thread's CLEAR_LINE landing inside a banner `print`
+    split the banner mid-word, 0.178.x wake-banner tear). The lock is an
+    RLock and no `LifeSpinner.stop()` call site holds it, so this adds no
+    deadlock edge.
     """
     import sys
-    if inplace and not live_open():
-        sys.stdout.write(text)
-        sys.stdout.flush()
-        return
+    from ._surfaces import write_lock
+    with write_lock():
+        # live_open() is re-checked INSIDE the lock: a Live opening between
+        # the check and the write (Ctrl-T mid-spinner-tick) would otherwise
+        # see its frame erased by the raw in-place rewrite (review finding,
+        # 0.178.1). Re-check is cheap and the RLock makes the branch safe.
+        if inplace and not live_open():
+            sys.stdout.write(text)
+            sys.stdout.flush()
+            return
     from ._rich import cprint
     cprint(text.replace(CLEAR_LINE, "") if inplace else text, end=end)
 

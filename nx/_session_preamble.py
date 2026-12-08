@@ -168,6 +168,27 @@ DELEGATION_STREAK_NOTICE = (
     "in hand needs, ignore this and continue.]"
 )
 
+# 0.180.0: the SHELL-survey twin of DELEGATION_STREAK_NOTICE, staged by the same
+# threshold off the separate _BASH_EXPLORE_STREAK counter (a run of bare read-only
+# run_bash commands — `ls`, `find`, `grep`, `git log` — is the multi-file sweep the
+# delegation note is about, just performed through the shell). Same fire budget and
+# the same notice slot as the read-tool streak (one nudge, whichever stream earns
+# it — see run_tool()'s counter), but this text names the shell so the model
+# recognizes the behavior it was caught in. Staged only while spawn_agent is
+# offered, and only for commands classified read-only (`_risk
+# ._is_readonly_exploration_bash`): the nudge never tells a model to delegate work
+# it was doing with a write or a compound pipeline.
+BASH_EXPLORATION_NOTICE = (
+    "[Runtime note: you've been surveying the repo through the shell (`ls`, "
+    "`find`, `grep`, `git log`) without using spawn_agent. That sweep is exactly "
+    "what sub-agents are for: issue one spawn_agent call per remaining "
+    "independent question in a single turn — read-tier agents can run the same "
+    "read-only commands, they run concurrently, and their intermediate output "
+    "never enters this context — then work from their findings. Keep the shell "
+    "for what you already know to look at, and for decisions, edits and "
+    "verification, which stay yours.]"
+)
+
 # Fifth instance of the same one-shot pattern (0.162.0, PTC Phase 2): a session
 # with run_tools offered (NX_PTC=1) that grinds through ≥2 solo exploration
 # reads. Staged once by run_tool() alongside the delegation counter; the

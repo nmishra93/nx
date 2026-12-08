@@ -437,6 +437,17 @@ _PENDING_YOLO_ASYNC_NOTICE: str | None = None
 # _resume._apply_resumed_nudge_flags).
 _READ_STREAK: int = 0
 _DELEGATION_NUDGE_COUNT: int = 0
+# 0.180.0: the read-only SHELL-survey twin of _READ_STREAK. A run of bare
+# read-only run_bash commands (`ls`, `find`, `grep`, `git log`/`git show`, ...)
+# is the same multi-file exploration the notice above is about, but it must NOT
+# join _READ_STREAK: that streak also gates the PTC `run_tools` fan-out nudge,
+# whose whole premise is "these reads belong in one script" — an argument that
+# does not apply to a shell survey. So the shell stream gets its own counter and
+# shares only the notice + its fire budget (_DELEGATION_NUDGE_COUNT). Classified
+# conservatively by nx._risk._is_readonly_exploration_bash: writes and compound
+# shell are never counted. Same exempt-class shape as _READ_STREAK above (a
+# session-lifetime streak, swept per-test via _SCALAR_SLOTS_EXEMPT).
+_BASH_EXPLORE_STREAK: int = 0
 # Same-failing-path loop breaker state (assigned in _dispatch.py; see the
 # comment there). tuple[str, str] | None — the (tool, path) key of the last
 # existence-type failure — and its consecutive run.
@@ -856,6 +867,15 @@ _SCALAR_SLOTS_EXEMPT: tuple[str, ...] = (
     "_MULTI_EDIT_NUDGED",
     "_YOLO_ASYNC_NUDGED",
     "_READ_STREAK",
+    # 0.180.0: the read-only shell-survey twin of _READ_STREAK (see its comment).
+    # Same class, same owner: a session-lifetime steering streak pinned per-test
+    # by the delegation tests' fixtures, NOT drained centrally — declared here
+    # (rather than in SCALAR_SLOTS) because the central reset body is the shared
+    # tests/_nxtest.py home and this streak has no cross-file leak shape: it is
+    # zeroed by any non-exploration tool call and by every spawn_agent, so it
+    # cannot survive a normal test. Pinned by
+    # test_state_reset_contract.test_delegation_steering_streaks_are_declared_exempts.
+    "_BASH_EXPLORE_STREAK",
     "_DELEGATION_NUDGE_COUNT",
     "_PATH_FAIL_LAST",
     "_PATH_FAIL_RUN",

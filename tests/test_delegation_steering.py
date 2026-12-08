@@ -108,12 +108,155 @@ def test_delegation_note_not_duplicated_on_resume(nx_fresh, monkeypatch):
     assert len(bare) == 1
 
 
+# --- layer 0: the SYSTEM workflow's Investigate phase (0.180.0) -----------------
+
+def test_system_investigate_phase_routes_broad_sweeps_to_subagents(nx_fresh):
+    """The fourth steering layer, above the three below: SYSTEM §2 now says a
+    BROAD sweep goes to a subagent when spawn_agent is offered, while the reads
+    the parent must keep (a file it already has, one targeted search), the
+    decisions, the edits and the final verification stay with it. Pinned on the
+    Investigate section only — a reworded phase heading or a lost sentence moves
+    the floor's meaning, not just its token count."""
+    sys_txt = nx_fresh.SYSTEM
+    start = sys_txt.index("## 2. Investigate")
+    section = sys_txt[start:sys_txt.index("## 3.", start)]
+    assert "spawn_agent" in section, section
+    assert "Broad exploration" in section, section
+    # The keep-with-parent half, which is what stops the phase from reading as
+    # "delegate everything, verify nothing".
+    assert "Keep with you" in section, section
+    for keeps in ("decision", "edit", "verification"):
+        assert keeps in section, f"{keeps} must stay with the parent: {section}"
+
+
+def test_delegation_note_names_read_only_shell_as_delegable(nx_fresh):
+    """The shell loophole the 0.180.0 counter closes is also closed in prose: the
+    session-start note now lists read-only shell digging under the sweeps it
+    tells the model to hand off."""
+    from nx._delegation_note import DELEGATION_GUIDANCE
+    assert "shell" in DELEGATION_GUIDANCE
+    assert "spawn_agent" in DELEGATION_GUIDANCE
+
+
+def test_bash_exploration_notice_is_resume_recognized(nx_fresh, monkeypatch):
+    """The reset/resume contract for the new notice: `_apply_resumed_nudge_flags`
+    seeds _DELEGATION_NUDGE_COUNT=1 from a transcript that already saw a
+    delegation nudge, and it recognizes that by the phrase
+    `_messages_show_prior_delegation_nudge` looks for. This notice rides the same
+    slot, so it must keep carrying that phrase — otherwise resuming a session that
+    was shell-nudged would re-fire after only `threshold` reads. Pinned on the
+    helper, not the string constant, so rewording the notice fails HERE rather
+    than in someone's resumed session."""
+    from nx._session_preamble import (BASH_EXPLORATION_NOTICE,
+                                      DELEGATION_STREAK_NOTICE,
+                                      _messages_show_prior_delegation_nudge)
+    for text in (BASH_EXPLORATION_NOTICE, DELEGATION_STREAK_NOTICE):
+        assert _messages_show_prior_delegation_nudge(
+            [{"role": "user", "content": text}]), text
+    # and the counter seed itself still treats it as one fire. The flag is a
+    # session-lifetime exempt scalar (not centrally drained), so seed it through
+    # monkeypatch — the write must not leak to a later test on this worker.
+    monkeypatch.setattr(nx_fresh.st, "_DELEGATION_NUDGE_COUNT", 0, raising=False)
+    from nx._resume import _apply_resumed_nudge_flags
+    _apply_resumed_nudge_flags([{"role": "user", "content": BASH_EXPLORATION_NOTICE}])
+    assert nx_fresh.st._DELEGATION_NUDGE_COUNT == 1
+
+
+# --- precedence: delegation owns exploration, PTC does not compete (0.180.0) ----
+
+def test_delegation_notice_owns_the_turn_over_the_ptc_nudge(nx_fresh, tmp_path,
+                                                            monkeypatch):
+    """The collision, in the shape it actually happens: the notice slot is flushed
+    only at the next model call, so a delegation notice staged earlier in the SAME
+    turn (by the shell survey, or by the read streak) is still set while further
+    reads follow — and those reads are exactly what would trip the PTC fan-out
+    nudge. One says "hand the sweep to an agent", the other "put those reads in
+    one script"; sending both into one turn is worse than either. Delegation owns
+    the turn; PTC is deferred (flag NOT consumed), so it still gets a later turn
+    of its own once the delegation note has been flushed."""
+    monkeypatch.setattr(nx_fresh, "NX_SUBAGENTS", 1, raising=False)
+    monkeypatch.setattr(nx_fresh, "NX_PTC", 1, raising=False)
+    for slot, val in (("_READ_STREAK", 0), ("_BASH_EXPLORE_STREAK", 0),
+                      ("_DELEGATION_NUDGE_COUNT", 0), ("_PTC_NUDGED", False),
+                      ("_PTC_SOURCE_SHIPPED", True)):
+        monkeypatch.setattr(nx_fresh.st, slot, val, raising=False)
+    monkeypatch.setattr(nx_fresh.st, "_PENDING_DELEGATION_NOTICE", None, raising=False)
+    monkeypatch.setattr(nx_fresh.st, "_PENDING_PTC_NOTICE", None, raising=False)
+    monkeypatch.setattr(nx_fresh.st, "_BG_SCAN_DONE", True)
+    f = tmp_path / "probe.txt"
+    f.write_text("x\n")
+
+    # A delegation notice staged earlier this turn (what the shell stream's fire
+    # leaves behind until the flush): ownership is by slot, not by call site.
+    nx_fresh.st._PENDING_DELEGATION_NOTICE = "DELEG-STAGED"
+    nx_fresh.run_tool("read_file", {"path": str(f)})
+    assert nx_fresh.st._READ_STREAK == 1
+    nx_fresh.run_tool("read_file", {"path": str(f), "offset": 1, "limit": 1})
+    assert nx_fresh.st._READ_STREAK == 2, "the PTC threshold is met on this call"
+    assert nx_fresh.st._PENDING_PTC_NOTICE is None, \
+        "PTC must not add a competing note to a delegation-owned turn"
+    assert not nx_fresh.st._PTC_NUDGED, "the PTC nudge is deferred, not consumed"
+    assert nx_fresh.st._PENDING_DELEGATION_NOTICE == "DELEG-STAGED"
+
+    # Next turn: the delegation note has been flushed, so PTC owns the reads.
+    nx_fresh.st._PENDING_DELEGATION_NOTICE = None
+    nx_fresh.run_tool("search_files", {"pattern": "x", "path": str(tmp_path)})
+    assert nx_fresh.st._PTC_NUDGED
+    assert "run_tools" in (nx_fresh.st._PENDING_PTC_NOTICE or "")
+
+
+def test_ptc_nudge_still_owns_exploration_when_delegation_is_off(nx_fresh, tmp_path,
+                                                                monkeypatch):
+    """The other half of the precedence rule: with spawn_agent withheld there is
+    nothing to delegate to, so the PTC fan-out nudge keeps its existing trigger
+    (≥2 solo exploration reads) untouched."""
+    monkeypatch.setattr(nx_fresh, "NX_SUBAGENTS", 0, raising=False)
+    monkeypatch.setattr(nx_fresh, "NX_PTC", 1, raising=False)
+    for slot, val in (("_READ_STREAK", 0), ("_DELEGATION_NUDGE_COUNT", 0),
+                      ("_PTC_NUDGED", False), ("_PTC_SOURCE_SHIPPED", True)):
+        monkeypatch.setattr(nx_fresh.st, slot, val, raising=False)
+    monkeypatch.setattr(nx_fresh.st, "_PENDING_DELEGATION_NOTICE", None, raising=False)
+    monkeypatch.setattr(nx_fresh.st, "_PENDING_PTC_NOTICE", None, raising=False)
+    monkeypatch.setattr(nx_fresh.st, "_BG_SCAN_DONE", True)
+    f = tmp_path / "probe.txt"
+    f.write_text("x\n")
+    nx_fresh.run_tool("read_file", {"path": str(f)})
+    nx_fresh.run_tool("search_files", {"pattern": "x", "path": str(tmp_path)})
+    assert nx_fresh.st._PENDING_DELEGATION_NOTICE is None, \
+        "no delegation nudge without the tool"
+    assert nx_fresh.st._PTC_NUDGED
+    assert "run_tools" in (nx_fresh.st._PENDING_PTC_NOTICE or "")
+
+
+def test_shell_survey_never_triggers_the_ptc_nudge(nx_fresh, tmp_path, monkeypatch):
+    """A shell survey belongs to neither PTC argument: it must not fire the
+    `run_tools` note (that is what the separate counter is for), even with both
+    tools offered."""
+    from nx import _dispatch
+    monkeypatch.setattr(nx_fresh, "NX_SUBAGENTS", 1, raising=False)
+    monkeypatch.setattr(nx_fresh, "NX_PTC", 1, raising=False)
+    for slot, val in (("_READ_STREAK", 0), ("_BASH_EXPLORE_STREAK", 0),
+                      ("_DELEGATION_NUDGE_COUNT", 0), ("_PTC_NUDGED", False),
+                      ("_PTC_SOURCE_SHIPPED", True)):
+        monkeypatch.setattr(nx_fresh.st, slot, val, raising=False)
+    monkeypatch.setattr(nx_fresh.st, "_PENDING_DELEGATION_NOTICE", None, raising=False)
+    monkeypatch.setattr(nx_fresh.st, "_PENDING_PTC_NOTICE", None, raising=False)
+    monkeypatch.setattr(nx_fresh.st, "_BG_SCAN_DONE", True)
+    for i in range(_dispatch._DELEGATION_NUDGE_THRESHOLD + 2):
+        nx_fresh.run_tool("run_bash", {"command": f"cat missing-probe-{i}.txt"})
+    assert not nx_fresh.st._PTC_NUDGED, "the shell stream must stay out of PTC"
+    assert nx_fresh.st._PENDING_PTC_NOTICE is None
+    # the shell stream did earn the delegation note instead
+    assert "spawn_agent" in (nx_fresh.st._PENDING_DELEGATION_NOTICE or "")
+
+
 # --- layer 3: runtime streak nudge --------------------------------------------
 
 def _streak_reset(m, monkeypatch):
     # The old reload rebuilt these module globals per test; with the reload
     # gone, pin each via monkeypatch (auto-restored, so no cross-file leak).
     monkeypatch.setattr(m.st, "_READ_STREAK", 0, raising=False)
+    monkeypatch.setattr(m.st, "_BASH_EXPLORE_STREAK", 0, raising=False)
     monkeypatch.setattr(m.st, "_DELEGATION_NUDGE_COUNT", 0, raising=False)
     monkeypatch.setattr(m.st, "_PENDING_DELEGATION_NOTICE", None, raising=False)
 

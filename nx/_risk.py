@@ -258,6 +258,53 @@ def _local_risk_hint(action: str) -> tuple[str, str] | None:
     return None
 
 
+# --- read-only bash EXPLORATION classification (0.180.0 delegation steering) ---
+# The delegation streak counter (nx/_dispatch.run_tool) counted only the
+# structured read tools, so a model could survey a repo with a long run of bare
+# `ls` / `find` / `grep` / `git log` calls and never trip it — the shell was the
+# loophole around "delegate the sweep". This is the conservative classifier that
+# closes it: a command counts as exploration only when
+#   (a) _local_risk_hint_bash already returns an unambiguous ("low", ...)
+#       verdict for it, and
+#   (b) the command's own name is on the survey list below.
+# (a) is what makes this safe to reuse for steering: that helper bails to None
+# for ANY shell metacharacter (pipe, redirect, `&&`/`;`, substitution, glob) and
+# refuses the mutating forms (`find -delete`, `git branch -f`, ...), so compound
+# or side-effecting shell can never be counted here.
+# (b) is what keeps it narrow — and load-bearing, because RISK_SYSTEM's own
+# "low" bucket is NOT exploration: `mkdir`/`touch` are classified low (they are
+# trivially reversible), and `whoami`/`date`/`pwd`/`true` read nothing of the
+# repo. Only names that actually dig through files or history count.
+_EXPLORATION_BASH_COMMANDS = {
+    "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "find",
+    "tree", "file", "stat", "diff", "du",
+}
+# git's read-only survey forms (the same ones _local_risk_hint_bash calls low).
+_EXPLORATION_GIT_SUBCOMMANDS = {"status", "diff", "log", "show", "tag", "blame"}
+
+
+def _is_readonly_exploration_bash(command: str) -> bool:
+    """True when `command` is a BARE, read-only survey command — the shape the
+    delegation streak counts as an exploration call. Deliberately conservative:
+    anything this cannot prove read-only (writes, compound shell, substitution,
+    globs, unlisted binaries) returns False, so a false positive can only ever
+    cost one unearned nudge, never a wrong approval verdict."""
+    stripped = _strip_shell_comment(command or "")
+    hint = _local_risk_hint_bash(stripped)
+    if not hint or hint[0] != "low":
+        return False
+    try:
+        parts = shlex.split(stripped)
+    except ValueError:
+        return False
+    if not parts:
+        return False
+    cmd = parts[0]
+    if cmd == "git":
+        return len(parts) > 1 and parts[1] in _EXPLORATION_GIT_SUBCOMMANDS
+    return cmd in _EXPLORATION_BASH_COMMANDS
+
+
 def _local_risk_hint_bash(command: str) -> tuple[str, str] | None:
     if not command or _SHELL_METACHARACTERS_RE.search(command):
         return None

@@ -293,6 +293,25 @@ def test_no_undeclared_module_global_scalars_in_state():
     assert pending <= set(_pending_slots(st))
 
 
+def test_delegation_steering_streaks_are_declared_exempts():
+    """0.180.0: the delegation steering counters (_READ_STREAK, the new
+    _BASH_EXPLORE_STREAK shell-survey twin, _DELEGATION_NUDGE_COUNT) are
+    session-lifetime streaks — the same exempt class as the other one-shot nudge
+    flags, so they are pinned per-test by the delegation tests' own fixtures
+    rather than drained centrally. Pinned here because the shape is load-bearing:
+    a NEW steering counter that is neither drained nor inventoried trips
+    test_no_undeclared_module_global_scalars_in_state, and one that WAS silently
+    added to SCALAR_SLOTS would change the reset-body contract the file above
+    pins. Asserts existence + classification, not a value."""
+    for name in ("_READ_STREAK", "_BASH_EXPLORE_STREAK", "_DELEGATION_NUDGE_COUNT"):
+        assert hasattr(st, name), f"{name} missing from nx._state"
+        assert isinstance(getattr(st, name), int), f"{name} must be an int counter"
+        assert name in st._SCALAR_SLOTS_EXEMPT, (
+            f"{name} must stay in the exempt inventory (per-test pinned), not "
+            "SCALAR_SLOTS — the central reset body does not own these streaks")
+        assert name not in st.SCALAR_SLOTS
+
+
 def test_notice_ctx_and_bg_scan_state_are_swept():
     import nx._notices as no
     no.install_notice_ctx()

@@ -72,7 +72,8 @@ from ._breaker import (  # noqa: F401 (re-exports)
     _breaker_broken, _breaker_decay, _breaker_endpoint_key, _breaker_views,
 )
 from ._session_preamble import (  # noqa: F401 (re-exports)
-    BACKGROUND_GUIDANCE, DELEGATION_STREAK_NOTICE, MULTI_EDIT_GUIDANCE,
+    BACKGROUND_GUIDANCE, DELEGATION_STREAK_NOTICE, BASH_EXPLORATION_NOTICE,
+    MULTI_EDIT_GUIDANCE,
     PTC_FANOUT_GUIDANCE,
     YOLO_ASYNC_GUIDANCE,
     _DELEGATION_NUDGE_THRESHOLD, _MULTI_EDIT_NUDGE_THRESHOLD, _initial_messages,
@@ -362,6 +363,7 @@ def run_tool(name: str, args: dict[str, Any]) -> str | list:
     # first nudge gets reminded before it can grind a whole sweep solo.
     if name == "spawn_agent":
         st._READ_STREAK = 0
+        st._BASH_EXPLORE_STREAK = 0  # 0.180.0: the model IS fanning out now
     else:
         from ._subagent import _subagent_ctx as _dc_ctx
         from ._batch import _batch_active as _dc_batch
@@ -385,12 +387,52 @@ def run_tool(name: str, args: dict[str, Any]) -> str | list:
             if (name in ("read_file", "list_dir", "search_files")
                     and st._READ_STREAK >= 2 and not st._PTC_NUDGED
                     and _dc_ctx() is None and not _dc_batch()):
-                if _ptc_enabled():
+                # 0.180.0 precedence (the delegation-vs-PTC collision): when the
+                # delegation streak staged ITS notice on this very call,
+                # delegation owns this exploration turn and PTC stays silent —
+                # two notes in one turn arguing about the same reads ("hand it
+                # to an agent" vs "put it in a script") is worse than either
+                # alone. The flag is NOT consumed, so PTC still gets its own
+                # turn later: sub-agents off (delegation cannot own anything) or
+                # a read stream that is not a delegation-worthy sweep.
+                from . import _notices as _dc_notices
+                if (_dc_notices.get("_PENDING_DELEGATION_NOTICE") is None
+                        and _ptc_enabled()):
                     st._PTC_NUDGED = True
                     from ._ptc_exec import _append_ptc_note
                     _append_ptc_note(PTC_FANOUT_GUIDANCE)
+        elif name == "run_bash":
+            # 0.180.0: the read-only SHELL survey (a run of bare `ls`/`find`/
+            # `grep`/`git log`) is the same multi-file sweep the delegation
+            # note is about, so it gets the notice too — off its OWN counter.
+            # _READ_STREAK is deliberately zeroed here rather than incremented:
+            # that streak also feeds the PTC `run_tools` fan-out nudge below,
+            # whose pitch ("put these reads in one script") does not apply to a
+            # shell survey, and letting shell calls feed it would put the two
+            # nudges in competition over the same evidence. Only commands
+            # _risk can prove read-only count; a write or a compound pipeline
+            # just breaks the streak like any other acting-on-it tool.
+            from ._risk import _is_readonly_exploration_bash
+            st._READ_STREAK = 0
+            if (_is_readonly_exploration_bash(str(args.get("command", "")))
+                    and _DELEGATION_NUDGE_THRESHOLD > 0
+                    and _dc_ctx() is None and not _dc_batch()):
+                st._BASH_EXPLORE_STREAK += 1
+                _bash_fire_after = (_DELEGATION_NUDGE_THRESHOLD
+                                    if st._DELEGATION_NUDGE_COUNT == 0
+                                    else 2 * _DELEGATION_NUDGE_THRESHOLD)
+                if (st._BASH_EXPLORE_STREAK >= _bash_fire_after
+                        and _delegation_enabled()):
+                    st._DELEGATION_NUDGE_COUNT += 1
+                    st._BASH_EXPLORE_STREAK = 0
+                    from . import _notices
+                    _notices.set_("_PENDING_DELEGATION_NOTICE",
+                                  BASH_EXPLORATION_NOTICE)
+            else:
+                st._BASH_EXPLORE_STREAK = 0
         else:
             st._READ_STREAK = 0
+            st._BASH_EXPLORE_STREAK = 0
     if name in _CACHEABLE_READ_TOOLS:
         cache_key = _tool_cache_key(name, args)
         cached = st._TOOL_RESULT_CACHE.get(cache_key)

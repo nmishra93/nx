@@ -63,6 +63,7 @@ def nx_fresh(tmp_path, monkeypatch):
     from nx import _state as st
     monkeypatch.setattr(st, "_PENDING_DELEGATION_NOTICE", None, raising=False)
     monkeypatch.setattr(st, "_READ_STREAK", 0, raising=False)
+    monkeypatch.setattr(st, "_BASH_EXPLORE_STREAK", 0, raising=False)
     monkeypatch.setattr(st, "_DELEGATION_NUDGE_COUNT", 0, raising=False)
     monkeypatch.setattr(st, "_TOOL_RESULT_CACHE", {}, raising=False)
     yield nx
@@ -73,6 +74,7 @@ def nx_fresh(tmp_path, monkeypatch):
 
 def _reset(m, monkeypatch):
     monkeypatch.setattr(m.st, "_READ_STREAK", 0)
+    monkeypatch.setattr(m.st, "_BASH_EXPLORE_STREAK", 0, raising=False)
     monkeypatch.setattr(m.st, "_DELEGATION_NUDGE_COUNT", 0)
     monkeypatch.setattr(m.st, "_PENDING_DELEGATION_NOTICE", None)
 
@@ -196,6 +198,123 @@ def test_non_read_tool_resets_streak(nx_fresh, tmp_path, monkeypatch):
     assert nx_fresh.st._DELEGATION_NUDGE_COUNT == 0
     nx_fresh.run_tool("read_file", {"path": str(f)})
     assert nx_fresh.st._DELEGATION_NUDGE_COUNT == 1
+
+
+# --- the read-only SHELL survey gets its own counter (0.180.0) -----------------
+
+def _reset_bash(m, monkeypatch):
+    monkeypatch.setattr(m.st, "_BASH_EXPLORE_STREAK", 0, raising=False)
+    _reset(m, monkeypatch)
+
+
+def test_bash_survey_fires_the_delegation_notice(nx_fresh, tmp_path, monkeypatch):
+    """A run of bare read-only shell digging is the same sweep the read streak is
+    about, so it stages the delegation notice — with the shell-specific text, so
+    the model recognizes the behavior it was caught in."""
+    from nx._dispatch import _DELEGATION_NUDGE_THRESHOLD, BASH_EXPLORATION_NOTICE
+    nx_fresh.NX_SUBAGENTS = 1
+    _reset_bash(nx_fresh, monkeypatch)
+    monkeypatch.setattr(nx_fresh.st, "_BG_SCAN_DONE", True)
+    for i in range(_DELEGATION_NUDGE_THRESHOLD - 1):
+        nx_fresh.run_tool("run_bash", {"command": f"cat missing-probe-{i}.txt"})
+        assert nx_fresh.st._PENDING_DELEGATION_NOTICE is None
+    assert nx_fresh.st._BASH_EXPLORE_STREAK == _DELEGATION_NUDGE_THRESHOLD - 1
+    nx_fresh.run_tool("run_bash", {"command": "cat missing-probe-last.txt"})
+    note = nx_fresh.st._PENDING_DELEGATION_NOTICE
+    assert note == BASH_EXPLORATION_NOTICE, "the shell stream must use its own text"
+    assert "spawn_agent" in note
+    assert nx_fresh.st._DELEGATION_NUDGE_COUNT == 1
+    assert nx_fresh.st._BASH_EXPLORE_STREAK == 0, "fire must reset its own streak"
+
+
+def test_bash_survey_never_feeds_the_read_streak(nx_fresh, tmp_path, monkeypatch):
+    """The separation is the point: _READ_STREAK is what the PTC `run_tools`
+    fan-out nudge reads, and a shell survey is not that argument. The shell run
+    zeroes it instead."""
+    nx_fresh.NX_SUBAGENTS = 1
+    _reset_bash(nx_fresh, monkeypatch)
+    monkeypatch.setattr(nx_fresh.st, "_BG_SCAN_DONE", True)
+    for i in range(8):
+        nx_fresh.run_tool("run_bash", {"command": f"ls probe-dir-{i}"})
+        assert nx_fresh.st._READ_STREAK == 0, \
+            "read-only bash must not feed PTC's streak"
+    assert nx_fresh.st._BASH_EXPLORE_STREAK > 0
+    # and a real read after the survey starts the read streak from scratch
+    f = _probe(tmp_path)
+    nx_fresh.st._PENDING_DELEGATION_NOTICE = None
+    nx_fresh.run_tool("read_file", {"path": str(f)})
+    assert nx_fresh.st._READ_STREAK == 1
+
+
+def test_write_or_compound_bash_breaks_the_bash_counter(nx_fresh, tmp_path, monkeypatch):
+    """Conservatism, pinned end-to-end: compound shell (a pipe) is never counted
+    as exploration and breaks the run, so a model that is actually doing work
+    through the shell never gets told to delegate it. (Write-shaped bash is
+    pinned at the classifier level below — a bash write is also refused earlier
+    in run_tool by the write fence, before the counter is reached.)"""
+    from nx._dispatch import _DELEGATION_NUDGE_THRESHOLD
+    nx_fresh.NX_SUBAGENTS = 1
+    _reset_bash(nx_fresh, monkeypatch)
+    monkeypatch.setattr(nx_fresh.st, "_BG_SCAN_DONE", True)
+    for i in range(_DELEGATION_NUDGE_THRESHOLD - 1):
+        nx_fresh.run_tool("run_bash", {"command": f"cat missing-probe-{i}.txt"})
+    assert nx_fresh.st._BASH_EXPLORE_STREAK == _DELEGATION_NUDGE_THRESHOLD - 1
+    # compound shell (pipe) breaks the run
+    nx_fresh.run_tool("run_bash", {"command": "ls . | wc -l"})
+    assert nx_fresh.st._BASH_EXPLORE_STREAK == 0
+    assert nx_fresh.st._DELEGATION_NUDGE_COUNT == 0
+    # and a read-only command that surveys nothing (pwd) breaks it too
+    for i in range(_DELEGATION_NUDGE_THRESHOLD - 1):
+        nx_fresh.run_tool("run_bash", {"command": f"cat missing-probe-{i}.txt"})
+    assert nx_fresh.st._BASH_EXPLORE_STREAK == _DELEGATION_NUDGE_THRESHOLD - 1
+    nx_fresh.run_tool("run_bash", {"command": "pwd"})
+    assert nx_fresh.st._BASH_EXPLORE_STREAK == 0
+    assert nx_fresh.st._DELEGATION_NUDGE_COUNT == 0
+    assert nx_fresh.st._PENDING_DELEGATION_NOTICE is None
+
+
+def test_bash_survey_silent_when_subagents_disabled(nx_fresh, tmp_path, monkeypatch):
+    """No nudge toward a tool the session does not offer, shell stream included."""
+    from nx._dispatch import _DELEGATION_NUDGE_THRESHOLD
+    monkeypatch.setattr(nx_fresh, "NX_SUBAGENTS", 0, raising=False)
+    _reset_bash(nx_fresh, monkeypatch)
+    monkeypatch.setattr(nx_fresh.st, "_BG_SCAN_DONE", True)
+    for i in range(_DELEGATION_NUDGE_THRESHOLD + 2):
+        nx_fresh.run_tool("run_bash", {"command": f"cat missing-probe-{i}.txt"})
+    assert nx_fresh.st._PENDING_DELEGATION_NOTICE is None
+    assert not nx_fresh.st._DELEGATION_NUDGE_COUNT
+
+
+def test_readonly_exploration_classifier_is_conservative(nx_fresh):
+    """The classifier the counter depends on: bare survey commands only. A `low`
+    risk verdict alone is not enough (whoami/touch are read-only-ish or trivial
+    and survey nothing), and anything with shell structure is refused outright."""
+    from nx._risk import _is_readonly_exploration_bash as f
+    for yes in ["ls nx", "cat nx/_dispatch.py", "grep -rn TODO nx",
+                "find . -name nx/_state.py", "git status", "git log --oneline -5",
+                "git show HEAD", "git blame nx/_risk.py"]:
+        assert f(yes), yes
+    # NOTE `find . -name '*.py'` is deliberately in the NO list too: the metacharacter
+    # guard is textual, so a quoted glob still bails. Missing that one survey call is
+    # the cost of never miscounting a destructive one.
+    for no in ["", "whoami", "pwd", "date", "touch new.txt", "mkdir out",
+               "cat a && rm -rf b", "ls . | wc -l", "ls > out.txt", "cat $(which python)",
+               "find . -delete", "find . -name '*.py'", "git checkout -- nx/_risk.py",
+               "rg TODO nx", "python -c 'print(1)'", "ls *.py"]:
+        assert not f(no), no
+
+
+def test_spawn_agent_resets_the_bash_counter(nx_fresh, tmp_path, monkeypatch):
+    """Delegating is the reset for the shell stream too — a model that fanned out
+    is not behind on delegating."""
+    nx_fresh.NX_SUBAGENTS = 1
+    _reset_bash(nx_fresh, monkeypatch)
+    monkeypatch.setattr(nx_fresh.st, "_BG_SCAN_DONE", True)
+    for i in range(3):
+        nx_fresh.run_tool("run_bash", {"command": f"cat missing-probe-{i}.txt"})
+    assert nx_fresh.st._BASH_EXPLORE_STREAK == 3
+    nx_fresh.run_tool("spawn_agent", {"instruction": "x"})
+    assert nx_fresh.st._BASH_EXPLORE_STREAK == 0
 
 
 # --- resume seeds the fired count ----------------------------------------------

@@ -250,6 +250,15 @@ def usage_tool_call(name: str, args: dict, result, duration_ms: float,
     """One `tool_call` event per run_tool() dispatch (successes included).
     `result` is the final string-ish result (content-parts already reduced to
     their one-line preview)."""
+    # Per-job attribution first (parallel to the usage stream; must run even
+    # when NX_USAGE_LOG=0). Never raises, never breaks the dispatch.
+    try:
+        from ._jobmetrics import note_tool as _note_job_tool
+        _note_job_tool(name, args if isinstance(args, dict) else {},
+                       len(result) if isinstance(result, str) else len(str(result)),
+                       outcome)
+    except Exception:  # noqa: BLE001 — telemetry must never break a call
+        pass
     if not USAGE_LOG:
         return
     try:

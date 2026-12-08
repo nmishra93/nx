@@ -101,11 +101,23 @@ def restore(previous: str | None) -> None:
     _set_current(previous)
 
 
+def _defaults(job_id: str) -> dict[str, Any]:
+    return {"job_id": job_id, "parent_job": None, "tier": "", "model": None,
+            "started_at": _now(), "input_tokens": 0, "output_tokens": 0,
+            "cache_read_tokens": 0, "reasoning_tokens": 0, "api_calls": 0,
+            "estimated_calls": 0, "tool_calls": 0, "tool_errors": 0,
+            "tool_result_bytes": 0, "report_bytes": 0, "injected_bytes": 0,
+            "report_read_bytes": 0}
+
+
 def _fold(job_id: str, fields: dict[str, Any]) -> None:
     with _LOCK:
         rec = _JOBS.get(job_id)
         if rec is None:
-            return
+            # Attribution arriving before start() (e.g. the parent's
+            # __report__ read ledger): create the default entry rather than
+            # dropping the observation.
+            rec = _JOBS[job_id] = _defaults(job_id)
         for key, value in fields.items():
             if key in rec:
                 rec[key] += value

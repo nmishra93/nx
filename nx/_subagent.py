@@ -562,6 +562,11 @@ def _write_agent_report(job_id: str, instruction: str, status: str,
         # (exactly what the parent saw), so they are written like the other
         # sinks: 0600 at creation, umask-proof, atomically replaced.
         atomic_write_private(path, body)
+        try:
+            from ._jobmetrics import note_report
+            note_report(job_id, len(body))
+        except Exception:  # noqa: BLE001 — telemetry must never break a report
+            pass
         _purge_old_agent_reports()
         return path
     except OSError:
@@ -1224,6 +1229,11 @@ def _stage_subagent_answer(job_id: str) -> None:
                 " FAILED — " + err_text + "\n" + \
                 "Retry the task inline (async=false) if it still matters.]"
         _stage_notice_owner(rec, _PENDING_NOTICE_KEY, note, prev)
+        try:
+            from ._jobmetrics import note_injected
+            note_injected(job_id, len(note))
+        except Exception:  # noqa: BLE001 — telemetry must never break staging
+            pass
         # Staged, not yet delivered: remember the exact note text so the flush
         # that drains it can attribute delivery back to THIS record (and only
         # this one), and mark it staged so the wake predicate can tell
@@ -1728,6 +1738,17 @@ def _run_sync_agent_body(instruction: str, max_turns: int, tier: str = "read",
     except Exception:  # noqa: BLE001 — telemetry must never break a spawn
         pass
     _SUBAGENT_TLS.ctx = ctx
+    # Per-job orchestration telemetry (attribution only — session metrics are
+    # unchanged). start() is idempotent; the whole block is best-effort and
+    # must never break a spawn.
+    _jm = None
+    try:
+        from . import _jobmetrics as _jm
+        parent = _subagent_ctx()
+        _jm.start(job_id, tier=tier, model=st.MODEL,
+                  parent_job=getattr(parent, "job_id", None))
+    except Exception:  # noqa: BLE001
+        _jm = None
     # kill_subagent (cooperative per-job cancel): attach THIS job's cancel
     # event so the turn loop's boundary checks (agent_cancel_requested() in
     # _turn_toolcalls) can raise _SubagentKilled. No event (foreground/sync
@@ -1811,18 +1832,31 @@ def _run_sync_agent_body(instruction: str, max_turns: int, tier: str = "read",
                 if not quiet:
                     note_progress(f"write-churn ESCALATION sent (turn {_steps[0]}, still no edits)")
 
+    summary = None
     try:
-        with _posture_scope(_agent_posture(write, quiet)):
-            summary = _m._run_model_turn_loop(
-                messages,
-                max_turns_override=max_turns,
-                on_step=_progress_step,
-            )
+        _prev_job = _jm.bind(job_id) if _jm is not None else None
+        try:
+            with _posture_scope(_agent_posture(write, quiet)):
+                summary = _m._run_model_turn_loop(
+                    messages,
+                    max_turns_override=max_turns,
+                    on_step=_progress_step,
+                )
+        finally:
+            if _jm is not None:
+                _jm.restore(_prev_job)
     except _SubagentKilled:
         raise  # kill_subagent: finalize in _run_async_agent as "killed"
     except Exception as e:  # noqa: BLE001 — a failed subagent is a tool error, not a crash
         return f"ERROR: sub-agent failed: {type(e).__name__}: {e}"
     finally:
+        if _jm is not None:
+            try:
+                _st = (summary.get("status") if isinstance(summary, dict)
+                       else "error")
+                _jm.finish(job_id, status=str(_st or ""), turns=_steps[0])
+            except Exception:  # noqa: BLE001
+                pass
         if not quiet and parent_spinner is not None:
             parent_spinner.start()
         if write:

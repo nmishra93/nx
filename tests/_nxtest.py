@@ -311,6 +311,9 @@ def nx_state_reset_body() -> None:
     the live one. Cheap (~1ms): everything must already be in sys.modules —
     no imports here.
     """
+    jm = sys.modules.get("nx._jobmetrics")
+    if jm is not None:
+        jm.reset()
     sa = sys.modules.get("nx._subagent")
     tls = sys.modules.get("nx._subagent_tls") or sa
     no = sys.modules.get("nx._notices")

@@ -748,3 +748,119 @@ def test_compress_for_overrun_still_honors_explicit_keep(nx_env):
     from nx import _compress as cp
     assert cp._compress_for_overrun(msgs, tier=1) is True
     assert calls[-1][0] is not None and calls[-1][1] is True
+
+
+# --- 0.180.0: the delegated-work ledger rides every fold ----------------------
+
+_DELEG_SPAWN = ("[background sub-agent] job agent-1-ab12cd\n"
+                "instruction: map the compression call graph\n"
+                "The agent is running in the background.")
+_DELEG_NOTE = ("[Runtime note: background sub-agent agent-1-ab12cd after 9/250 "
+               "turns finished [exit: DONE] via explicit. Its answer:\nGraph "
+               "mapped.\nFull report: /tmp/agents/agent-1-ab12cd.md — "
+               "read_file it for the rest.]")
+_DELEG_SPAWN2 = ("[background sub-agent] job agent-2-ee9900\n"
+                 "instruction: audit the ledger scanner\n"
+                 "The agent is running in the background.")
+
+
+def _plain_pair(off):
+    return [{"role": "user", "content": f"turn {off}"},
+            {"role": "assistant", "content": f"reply {off}"}]
+
+
+def _deleg_msgs():
+    msgs = [{"role": "tool", "tool_call_id": "c0", "content": _DELEG_SPAWN},
+            {"role": "assistant", "content": "reply 0"},
+            {"role": "user", "content": _DELEG_NOTE}]
+    for i in range(1, 9):
+        msgs += _plain_pair(i)
+    return msgs
+
+
+def test_fold_writes_the_delegation_ledger_and_repeat_fold_dedupes(nx_env):
+    """End-to-end through compress(): the ledger block lands inside the digest
+    after the user-turn log, and a repeat fold lists only the NEW job."""
+    nx, tmp = nx_env
+    _mk(nx)
+    from nx import _compress as cp
+    from nx import _prompts as P
+    msgs = [{"role": "system", "content": nx.SYSTEM}] + _deleg_msgs()
+    assert cp.compress(msgs, auto=False, keep=2) is not None
+    digest = msgs[1]["content"]
+
+    assert P.DIGEST_DELEGATION_LOG_HEADER in digest, digest
+    # lines 1/2/3 (counts header, opening note, Summary label) are untouched
+    lines = digest.split("\n")
+    assert lines[0].startswith("[Compressed context — ")
+    assert lines[1] == P.DIGEST_OPENING_NOTE
+    assert lines[3] == P.DIGEST_SUMMARY_LABEL
+    assert cp._SUMMARY_HEADER_RE.match(digest)
+    # the ledger rides AFTER the user-turn log; both are harness-written
+    assert digest.index(P.DIGEST_USER_LOG_HEADER) < \
+        digest.index(P.DIGEST_DELEGATION_LOG_HEADER)
+    block = digest.split(P.DIGEST_DELEGATION_LOG_HEADER)[1]
+    assert "agent-1-ab12cd" in block, block
+    assert "delivered" in block, block
+    assert "/tmp/agents/agent-1-ab12cd.md" in block, block
+    # the digest prompt now says the harness appends BOTH blocks
+    from nx import _prompts
+    assert "DELEGATED" in _prompts.COMPRESS_DIGEST_PROMPT
+    assert "do not reproduce either" in _prompts.COMPRESS_DIGEST_PROMPT
+
+    # repeat fold: job 1's turns are re-folded alongside a NEW job, and the
+    # second block carries only agent-2 — agent-1 is already on the record.
+    msgs += [{"role": "tool", "tool_call_id": "c20", "content": _DELEG_SPAWN2},
+             {"role": "assistant", "content": "reply 20"}]
+    msgs += _plain_pair(21) + _plain_pair(22)
+    assert cp.compress(msgs, auto=False, keep=2) is not None
+    grown = msgs[1]["content"]
+    blocks = grown.split(P.DIGEST_DELEGATION_LOG_HEADER)[1:]
+    assert len(blocks) == 2, blocks
+    assert "agent-2-ee9900" in blocks[1], blocks[1]
+    assert "agent-1-ab12cd" not in blocks[1], \
+        "a repeat fold never restates an already-listed job"
+
+
+def test_async_fold_ledger_is_snapshot_deterministic(nx_env):
+    """The async fold's apply check compares a fingerprint of the LIVE region
+    against the snapshot's, so the fold's OUTPUT must depend on nothing but the
+    region's bytes: identical transcripts have to produce byte-identical
+    digests, including the ledger. That only holds if the ledger is derived from
+    the messages it was given (never from live job state), which is exactly the
+    contract `_delegation_ledger` documents."""
+    nx, tmp = nx_env
+    _mk(nx)
+    from nx import _compress as cp
+    from nx import _prompts as P
+
+    direct = [{"role": "system", "content": nx.SYSTEM}] + _deleg_msgs()
+    assert cp.compress(direct, auto=False, keep=2) is not None
+
+    # The async path: snapshot → fold over the copy → copy back. Same input
+    # bytes in, so identical digest bytes must come out.
+    from nx._session_save import snapshot_messages
+    snap = snapshot_messages([{"role": "system", "content": nx.SYSTEM}]
+                             + _deleg_msgs())
+    assert cp._region_fingerprint(snap) == cp._region_fingerprint(
+        [{"role": "system", "content": nx.SYSTEM}] + _deleg_msgs())
+    assert cp.compress(snap, auto=False, keep=2) is not None
+
+    assert snap[1]["content"] == direct[1]["content"], \
+        "an async fold must not write a ledger the sync fold would not"
+    assert P.DIGEST_DELEGATION_LOG_HEADER in snap[1]["content"]
+
+    # and the ledger really ignores live job state: seeding the registry with a
+    # DIFFERENT job that "finished" changes nothing about the fold's bytes.
+    import nx._subagent as sa
+    direct2 = [{"role": "system", "content": nx.SYSTEM}] + _deleg_msgs()
+    sa._ASYNC_AGENTS["agent-77777777"] = {"status": "finished", "answer": "x",
+                                          "instruction": "unrelated live job",
+                                          "report": "/tmp/agents/live.md"}
+    try:
+        assert cp.compress(direct2, auto=False, keep=2) is not None
+    finally:
+        sa._ASYNC_AGENTS.pop("agent-77777777", None)
+    assert direct2[1]["content"] == direct[1]["content"], \
+        "live job registry state leaked into the digest"
+    assert "agent-77777777" not in direct2[1]["content"]

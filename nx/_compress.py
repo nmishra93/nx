@@ -861,12 +861,31 @@ def compress(
     #           same in every digest nx has ever written.
     #   after   the harness-written USER TURN LOG (0.176.0), built from the
     #           folded region only, so a repeat fold logs just its own new human
-    #           turns and numbering continues where the last block stopped.
+    #           turns and numbering continues where the last block stopped;
+    #           then the DELEGATED WORK LOG (0.180.0) when the region held
+    #           sub-agent work, deduped against the digests earlier ledgers.
     header = (f"[Compressed context — {summarized_n} earlier turns summarized; "
               f"last {len(tail)} turns kept verbatim]")
     log = _user_turn_log(head, start_n=1 if prior_summary is None
                          else _logged_user_turns(prior_summary.get("content") or "") + 1)
-    body = f"{summary}\n\n{log}" if log else summary
+    # 0.180.0: the delegated-work ledger, same discipline as the turn log and
+    # for the same reason — job ids, exit states, report paths and whether the
+    # answer was delivered are facts the harness holds exactly, and losing them
+    # to a fold makes the parent re-spawn finished work or wait on an answer it
+    # already has. Inputs are the folded region + the prior digest's text ONLY:
+    # this runs on the async fold's background thread over a snapshot, where the
+    # live job registry describes NOW, not the window being folded (a byte
+    # difference alone would also make the apply-time fingerprint check discard
+    # the fold). Dedupe is against the prior digest's own ledger blocks, so a
+    # repeat fold restates nothing already on the record.
+    from ._delegation_ledger import delegation_ledger_block
+    ledger = delegation_ledger_block(head, prior_summary.get("content") or ""
+                                     if prior_summary is not None else "")
+    body = summary
+    if log:
+        body = f"{body}\n\n{log}"
+    if ledger:
+        body = f"{body}\n\n{ledger}"
     if prior_summary is not None:
         # 2.4b — append-only reuse: the fresh digest extends the existing
         # summary turn instead of replacing it. The message's earlier bytes

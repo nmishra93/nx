@@ -31,6 +31,9 @@ from typing import Any, Optional, cast
 import threading
 
 from . import _state as st
+# Pure-constants module (no imports of its own), so this cannot cycle even
+# though _prefix sits on the earliest import path in the package.
+from ._prompts import DIGEST_DELEGATION_LOG_HEADER, DIGEST_USER_LOG_HEADER
 
 # The headers every prefix note opens with. Used to recognise the block inside a
 # live message list (the notes are ordinary user-role messages, so role alone
@@ -147,6 +150,31 @@ SATELLITE_MARKERS = (
 # 483; the trace reader re-derives its own per-tool variant (nx/_cli.py:326).
 OBSERVATION_MARKER = "Observation ("
 
+# Opening markers of the harness-written blocks that ride in the transcript as
+# ordinary user-role messages but are MACHINERY, not the human: the compression
+# digest turn itself (nx/_compress.compress, header pinned by
+# _compress._SUMMARY_HEADER_RE and _sessions_fs's copy) and the two verbatim
+# blocks the harness appends inside it — the human-turn log (0.176.0) and the
+# delegated-work ledger (0.180.0, nx/_delegation_ledger).
+#
+# Why a THIRD list instead of entries in SATELLITE_MARKERS: these blocks are
+# digest material that must stay searchable and must stay in the /memory save
+# transcript, exactly like an `Observation (…)` block — `is_satellite_message`
+# consumers EXCLUDE what they match, so folding them in there would drop the
+# digest from FTS search and from the memory distiller. What they must never do
+# is read as a human turn: a digest that is not at body[0] (a resumed or merged
+# session can carry one mid-transcript, and the overflow tiers fold old digests)
+# would otherwise be listed in the next fold's USER TURN LOG as something the
+# user said — with the entire ledger and turn log quoted inside it. Same
+# distinction _prefix already draws for observations; the census for
+# `is_machine_user_message` is therefore SATELLITE_MARKERS ∪ OBSERVATION_MARKER
+# ∪ these.
+MACHINE_LOG_MARKERS = (
+    "[Compressed context — ",
+    DIGEST_USER_LOG_HEADER,
+    DIGEST_DELEGATION_LOG_HEADER,
+)
+
 
 def is_satellite_message(msg: Any) -> bool:
     """True when *msg* is one of nx's own injected (satellite) blocks rather
@@ -205,11 +233,29 @@ def is_observation_message(msg: Any) -> bool:
     return isinstance(content, str) and content.lstrip().startswith(OBSERVATION_MARKER)
 
 
+def is_machine_log_block(msg: Any) -> bool:
+    """True when *msg* is a harness-written digest block (0.180.0): a
+    compression digest turn, or a USER TURN LOG / DELEGATED WORK LOG header
+    riding in a user-role message.
+
+    These are machinery the human never typed, but they are NOT satellites —
+    they must stay searchable and stay in the /memory transcript, like an
+    `Observation (…)`. They are excluded from "did the human type this?" only
+    (see MACHINE_LOG_MARKERS for why a third list rather than SATELLITE_MARKERS
+    entries)."""
+    if not isinstance(msg, dict) or msg.get("role") != "user":
+        return False
+    content = msg.get("content")
+    return isinstance(content, str) and content.lstrip().startswith(MACHINE_LOG_MARKERS)
+
+
 def is_machine_user_message(msg: Any) -> bool:
     """True when *msg* is a user-role message the human did NOT type (0.178.0).
 
-    The union of `is_satellite_message` (the harness talking to the model) and
-    `is_observation_message` (a tool result standing in for `role: "tool"`).
+    The union of `is_satellite_message` (the harness talking to the model),
+    `is_observation_message` (a tool result standing in for `role: "tool"`) and
+    `is_machine_log_block` (a digest turn or one of the harness-written verbatim
+    blocks appended inside it, 0.180.0).
     Use it wherever code asks "is this a real user turn?" — counting user turns,
     taking the session's last request, listing the human's turns for a digest.
     Those sites tested role alone, so any injected machinery read as the user's
@@ -219,7 +265,8 @@ def is_machine_user_message(msg: Any) -> bool:
     Not for distillers or index builders — those want `is_satellite_message`, so
     tool results stay searchable (see `is_observation_message`).
     """
-    return is_satellite_message(msg) or is_observation_message(msg)
+    return (is_satellite_message(msg) or is_observation_message(msg)
+            or is_machine_log_block(msg))
 
 
 def prefix_notes() -> list[dict[str, Any]]:

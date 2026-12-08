@@ -15,7 +15,7 @@ def test_write_guidance_absent_without_authorization(monkeypatch):
     monkeypatch.setattr(nx, "NX_SUBAGENT_WRITE", 0)
     content = d._load_delegation_note()["content"]
     assert "tier=" not in content
-    assert content.endswith("instead.]")
+    assert content.endswith("ignored.]")
     assert "every edit" not in content
 
 

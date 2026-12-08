@@ -164,7 +164,7 @@ SUBAGENT_TOOL = {"type": "function", "function": {
     "parameters": {"type": "object", "properties": {
         "instruction": {"type": "string", "description": "The one question to answer, with paths/context needed. The agent cannot see this conversation and cannot ask back."},
         "max_turns": {"type": "integer", "description": "Tool-turn budget (default 100, 250 for write/implement; both are FLOORS: smaller requests are raised; ceiling 500). Omit for broad work — an agent that runs out spends its last turn answering instead of searching."},
-        "async": {"type": "boolean", "description": "Unset = background (default): job id now, answer as a [Runtime note] on a later turn. false = foreground: blocks the ENTIRE REPL until the agent finishes — tens of minutes for a real investigation. Only for a short, must-have-now answer."},
+        "async": {"type": "boolean", "description": "Unset = background (default): job id now, answer as a [Runtime note] on a later turn. false is accepted for compatibility but ignored unless the user set NX_SUBAGENT_ASYNC=0; it does not force a foreground run in the normal configuration."},
         "tier": {"type": "string", "enum": ["read", "write", "implement", "advisor"], "description": "'read' (default): read-only. 'write'/'implement': may edit (needs NX_SUBAGENT_WRITE=1); 'implement' adds the discipline prompt (plan, verify as you go, no churn) + consult_advisor (when NX_SUBAGENT_CONSULT_BUDGET > 0), a one-shot decision side-call to the parent. For write/implement: BAKE THE SETTLED DESIGN INTO the instruction (approach, files, out of scope) — an open design question makes the agent deliberate instead of edit. 'advisor': DEPRECATED alias for 'implement' (0.158.0 merged them) — still accepted, same behavior. Background write tiers require a yolo session (--yolo); without it they run foreground (approval needs the parent terminal). NX_SUBAGENT_WORKTREE=1 gives a write-tier agent its own git worktree: paths, tests, commits land there, never the shared tree; the report names the worktree to merge from."},
         "scope": {"type": "array", "items": {"type": "string"}, "description": "Path globs (gitignore-style, project-root-relative) confining the agent's writes, e.g. ['nx/_turn*.py']. Out-of-scope writes refused with an explicit error. NX_SUBAGENT_WORKTREE=1 makes parallel write agents safe without scopes — scope is then for reviewability: one concern per agent, easy to merge/judge."},
     }, "required": ["instruction"]},
@@ -319,6 +319,139 @@ def _extract_exit_state(answer: str) -> tuple[str, str, str]:
     return "NEEDS_REVIEW", answer, "heuristic"
 
 
+_RESULT_STATUSES = ("done", "partial", "error", "blocked")
+_RESULT_HEADER_RE = re.compile(
+    r"^\s*\**\s*RESULT\s*\**\s*:?\s*$", re.MULTILINE | re.IGNORECASE)
+_RESULT_KEY_RE = re.compile(
+    r"^\s*(summary|status|citations|next)\s*:\s*(.*?)\s*$",
+    re.IGNORECASE)
+_CITATION_RE = re.compile(r"^(.+?):(\d+)$")
+
+
+def _valid_citations(raw: "list[str]") -> "list[str]":
+    """Keep mechanically checkable `path:line` citations, deduped in order.
+
+    A citation is evidence only when its path is relative to the project (no
+    absolute paths, no `..`), the file exists, and the line number is inside
+    the file. Invalid entries are dropped rather than allowed to masquerade as
+    verified evidence. This checks the citation's target, not whether the
+    child's claim about it is true."""
+    out: list[str] = []
+    seen: set[str] = set()
+    root = st.PROJECT_ROOT or os.getcwd()
+    for item in raw:
+        text = str(item).strip().strip("`").strip("*").strip()
+        if not text or text in seen or os.path.isabs(text):
+            continue
+        m = _CITATION_RE.match(text)
+        if not m:
+            continue
+        rel, line_s = m.group(1).strip(), m.group(2)
+        if not rel or rel.startswith(("../", "./")) or "/../" in rel:
+            continue
+        path = os.path.join(root, rel)
+        if not os.path.isfile(path):
+            continue
+        try:
+            if int(line_s) < 1:
+                continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                line_count = sum(1 for _ in f)
+            if int(line_s) > line_count:
+                continue
+        except OSError:
+            continue
+        text = f"{rel}:{int(line_s)}"
+        if text not in seen:
+            seen.add(text)
+            out.append(text)
+    return out
+
+
+def _extract_result(answer: str) -> "tuple[dict[str, Any] | None, str]":
+    """Parse a trailing structured RESULT block from a child's final answer.
+
+    Returns (fields, prose-without-result-and-exit-state). The block is
+    optional and fail-open: an absent or malformed block returns (None,
+    original answer), preserving the old head/path behavior. The full answer
+    remains in the report; only the parent-facing copy is stripped."""
+    if not isinstance(answer, str) or not answer.strip():
+        return None, answer
+    matches = list(_RESULT_HEADER_RE.finditer(answer))
+    if not matches:
+        return None, answer
+    start = matches[-1].start()
+    block = answer[start:]
+    # The existing EXIT_STATE line may follow the result block. It is a
+    # separate machine-readable trailer; remove it from the parse region but
+    # leave its handling to _extract_exit_state.
+    block_lines = block.splitlines()
+    while block_lines and not block_lines[-1].strip():
+        block_lines.pop()
+    if block_lines and _EXIT_LINE_RE.match(block_lines[-1].strip()):
+        block_lines.pop()
+    if not block_lines:
+        return None, answer
+    fields: dict[str, Any] = {"summary": "", "status": "", "citations": [],
+                              "next": ""}
+    key = ""
+    for line in block_lines[1:]:
+        if not line.strip():
+            continue
+        m = _RESULT_KEY_RE.match(line)
+        if m:
+            key = m.group(1).lower()
+            value = m.group(2).strip()
+            if key == "citations":
+                if value:
+                    fields["citations"].append(value)
+            else:
+                fields[key] = value
+            continue
+        if key == "citations":
+            item = line.strip()
+            if item.startswith("-"):
+                item = item[1:].strip()
+            if item:
+                fields["citations"].append(item)
+        elif key in ("summary", "next"):
+            # Tolerate wrapped prose under the two free-text keys.
+            fields[key] = (fields[key] + " " + line.strip()).strip()
+        else:
+            return None, answer
+    if not fields["summary"]:
+        return None, answer
+    status = str(fields.get("status") or "").lower()
+    fields["status"] = status if status in _RESULT_STATUSES else ""
+    fields["citations"] = _valid_citations(fields.get("citations") or [])
+    prose = answer[:start].rstrip()
+    return fields, prose
+
+
+def _result_summary(fields: "dict[str, Any] | None", answer: str,
+                    limit: int) -> str:
+    """The complete bounded parent-facing result for one child.
+
+    A structured result is rendered from its summary/evidence/next fields, so
+    the parent does not need the full report to reach the conclusion. The
+    unstructured fallback remains the old prefix behavior. `limit` is a hard
+    bound on the rendered text; a model that exceeds it is cut with an
+    explicit marker, never allowed to spill the report into context."""
+    if not fields:
+        return answer[:limit]
+    parts = [str(fields.get("summary") or "").strip()]
+    cites = fields.get("citations") or []
+    if cites:
+        parts.append("Evidence: " + "; ".join(cites))
+    if fields.get("next"):
+        parts.append("Next: " + str(fields["next"]).strip())
+    text = "\n".join(p for p in parts if p)
+    if len(text) <= limit:
+        return text
+    marker = " ...[result truncated]"
+    return text[:max(0, limit - len(marker))].rstrip() + marker
+
+
 def _agents_report_dir() -> str:
     """Directory holding sub-agent reports for THIS project
     (st.SESSION_HOME/agents/<project-slug>). Per-project since 0.145.2:
@@ -398,7 +531,8 @@ def _scan_orphan_agent_intents() -> list[str]:
 
 
 def _write_agent_report(job_id: str, instruction: str, status: str,
-                        answer: str, exit_state: str = "") -> str | None:
+                        answer: str, exit_state: str = "",
+                        result: "dict[str, Any] | None" = None) -> str | None:
     """Write one agent's full answer as markdown; return the path, or None.
 
     Written for BOTH done and error finalizations — a failed agent's report is
@@ -416,6 +550,8 @@ def _write_agent_report(job_id: str, instruction: str, status: str,
             f"# Sub-agent report — {job_id}\n\n"
             f"- status: {status}\n- finished: {now}\n"
             + (f"- exit_state: {exit_state}\n" if exit_state else "")
+            + (f"- result_summary: {result.get('summary')}\n"
+               if result and result.get("summary") else "")
             + "\n"
             "## Instruction\n\n"
             f"{instruction.strip()}\n\n"
@@ -522,15 +658,15 @@ _MAX_FINISHED_AGENTS = _env_int("NX_SUBAGENT_MAX_FINISHED", 20)
 
 def _async_max_concurrent() -> int:
     """How many async sub-agents may stream at once (NX_SUBAGENT_MAX_CONCURRENT,
-    default 4). <=0 means unbounded — the pre-0.61 fan-out."""
+    default 12). <=0 means unbounded — the pre-0.61 fan-out."""
     import nx as _m
     n = getattr(_m, "NX_SUBAGENT_MAX_CONCURRENT", None)
     if n is None:
-        return _env_int("NX_SUBAGENT_MAX_CONCURRENT", 4)
+        return _env_int("NX_SUBAGENT_MAX_CONCURRENT", 12)
     try:
         return int(n)
     except (TypeError, ValueError):
-        return 4
+        return 12
 
 
 def _async_semaphore() -> "threading.BoundedSemaphore | None":
@@ -889,6 +1025,7 @@ def _run_async_agent(job_id: str, instruction: str, max_turns: int,
     # of the sub-loop (the async worker's view) AND the foreground body, so
     # both delivery paths strip the marker from the prose the parent sees.
     exit_state, exit_origin = "", ""
+    result, _ = _extract_result(answer) if isinstance(answer, str) else (None, answer)
     if killed:
         exit_state, exit_origin = "BLOCKED", "killed"
     elif tier in ("write", "implement") and isinstance(answer, str) and answer.strip():
@@ -896,6 +1033,10 @@ def _run_async_agent(job_id: str, instruction: str, max_turns: int,
         # _extract_exit_state strips the line only when explicit; on a missing
         # line it returns the prose unchanged plus the heuristic state.
         exit_state, answer, exit_origin = _extract_exit_state(answer)
+        # The RESULT block sits before EXIT_STATE. Strip it from the prose
+        # after the exit-state parser has handled the trailer.
+        if result is not None:
+            _, answer = _extract_result(answer)
     # v2 usage metrics: one agent_done event per finalized async agent —
     # status/turns/elapsed per tier+model is the swarm-completion half of the
     # agent_spawn/agent_done pair. Turn count comes from the job record the
@@ -908,6 +1049,7 @@ def _run_async_agent(job_id: str, instruction: str, max_turns: int,
             rec["finished"] = time.time()
             rec["exit_state"] = exit_state
             rec["exit_origin"] = exit_origin
+            rec["result"] = result
             if worktree:
                 rec["worktree"] = worktree
     try:
@@ -932,7 +1074,7 @@ def _run_async_agent(job_id: str, instruction: str, max_turns: int,
     # exploration into the parent's context.
     try:
         path = _write_agent_report(job_id, instruction, status, answer,
-                                   exit_state=exit_state)
+                                   exit_state=exit_state, result=result)
     except Exception:  # noqa: BLE001 - the report is best-effort; the note is not
         path = None
     if rec is not None:
@@ -1033,11 +1175,13 @@ def _stage_subagent_answer(job_id: str) -> None:
         # A 160-char tail survives for /bg's preview. The body is dropped at
         # the END of this function, after the note string is built below.
         prev = _notices.get(_PENDING_NOTICE_KEY)
+        result, _ = _extract_result(answer)
         if status == "partial":
             # 0.103.9: a turn-capped / token-truncated agent is announced as
             # PARTIAL, never as "finished" — its answer may be an interim note.
-            cut = answer[:_ASYNC_REPORT_CHARS]
-            more = " ...[truncated]" if len(answer) > _ASYNC_REPORT_CHARS else ""
+            cut = _result_summary(result, answer, _ASYNC_REPORT_CHARS)
+            more = (" ...[truncated]"
+                    if result is None and len(answer) > _ASYNC_REPORT_CHARS else "")
             where = ""
             if report:
                 where = "\nFull report: " + report + " — read_file it for the rest."
@@ -1048,8 +1192,9 @@ def _stage_subagent_answer(job_id: str) -> None:
             if exit_tag:
                 note = note[:-1] + f" {exit_tag}]"
         elif status == "done":
-            head = answer[:_ASYNC_REPORT_CHARS]
-            marker = " ...[truncated]" if len(answer) > _ASYNC_REPORT_CHARS else ""
+            head = _result_summary(result, answer, _ASYNC_REPORT_CHARS)
+            marker = (" ...[truncated]"
+                      if result is None and len(answer) > _ASYNC_REPORT_CHARS else "")
             report_line = ""
             if report:
                 report_line = "\nFull report: " + report + " — read_file it for the rest."
@@ -1074,8 +1219,9 @@ def _stage_subagent_answer(job_id: str) -> None:
             note = "[Runtime note: background sub-agent " + job_id + \
                 " was NOT started — refusal: " + answer[:300] + "]"
         else:
+            err_text = _result_summary(result, answer, 600)
             note = "[Runtime note: background sub-agent " + job_id + \
-                " FAILED — " + answer[:600] + "\n" + \
+                " FAILED — " + err_text + "\n" + \
                 "Retry the task inline (async=false) if it still matters.]"
         _stage_notice_owner(rec, _PENDING_NOTICE_KEY, note, prev)
         # Staged, not yet delivered: remember the exact note text so the flush
@@ -1148,6 +1294,7 @@ class AgentJob:
             "exit_state": rec.get("exit_state") or "",
             "turns": rec.get("turns") or 0,
             "worktree": rec.get("worktree"),
+            "result": rec.get("result"),
         }
 
 
@@ -1426,13 +1573,15 @@ def _lean_result(answer, job_id, instruction):
     exploration costs ~600 chars of parent context, not its entire report.
     The model read_file's the report only when the head isn't enough."""
     completion = _answer_completion(answer)
+    result, _ = _extract_result(answer)
     try:
-        path = _write_agent_report(job_id, instruction, completion, answer)
+        path = _write_agent_report(job_id, instruction, completion, answer,
+                                   result=result)
     except Exception:  # noqa: BLE001 - the report is best-effort
         path = None
     limit = _ASYNC_REPORT_CHARS
-    head = answer[:limit]
-    if len(answer) > limit:
+    head = _result_summary(result, answer, limit)
+    if result is None and len(answer) > limit:
         head = head + " ...[truncated]"
     if path:
         head = head + "\nFull report: " + path + " — read_file it for the rest."
@@ -1805,12 +1954,13 @@ def _maybe_nudge_yolo_async(tier: Any, explicit_async: Any) -> None:
 def spawn_agent(instruction: str, max_turns: Any = None, async_: Any = None,
                 tier: Any = None, scope: Any = None, **extra: Any) -> str:
     """Run a sub-agent on `instruction`; return its final answer. Read-only by
-    default; NX_SUBAGENT_WRITE=1 upgrades the agent to the write tier (the
-    four file-mutation tools, each still gated by the parent's _confirm()).
-    The tool schema's `async` key (a keyword, so run_tool() can only deliver
-    it via **extra) defaults to NX_SUBAGENT_ASYNC (default: background) — a
-    background spawn returns a job id immediately and delivers its answer as a
-    head + report-path [Runtime note] on a later turn."""
+    default; NX_SUBAGENT_WRITE=1 permits the write tiers (each write still
+    gated by the parent's _confirm()). The tool schema's `async` key (a
+    keyword, so run_tool() can only deliver it via **extra) is background in
+    the normal configuration: the call returns a job id immediately and the
+    answer arrives later as a [Runtime note]. An explicit async=false is
+    honored only by the legacy NX_SUBAGENT_ASYNC=0 wiring; otherwise it is
+    accepted and ignored rather than silently blocking the parent REPL."""
     if not isinstance(instruction, str) or not instruction.strip():
         # flash-tier models keep sending {"prompt": ...} instead of the
         # documented `instruction` key; without a hint they burn a whole
@@ -1906,9 +2056,24 @@ def spawn_agent(instruction: str, max_turns: Any = None, async_: Any = None,
         # honestly — the user opted out of approval entirely. Refuse only when
         # the posture could not approve a quiet write.
         if t in ("write", "implement", "advisor") and not st._posture()[0]:
-            # Don't burn a turn on a refusal when a foreground spawn works:
-            # downgrade to foreground (same contract the error message told
-            # the model to use) instead of erroring out.
+            # A detached thread cannot show write approvals. The normal
+            # non-yolo path is a foreground run, which can. But when the user
+            # asked for worktree isolation, a foreground fallback without a
+            # worktree would silently edit the shared tree — the exact
+            # last-writer-wins case isolation exists to prevent. Refuse
+            # honestly instead of falling back (0.107.0's rule, applied to the
+            # one path that still bypassed it).
+            from ._worktree import _worktree_enabled
+            if _worktree_enabled():
+                return (
+                    "ERROR: write-tier spawn_agent refused — this non-yolo "
+                    "session would run the agent in the foreground, but "
+                    "NX_SUBAGENT_WORKTREE=1 requires an isolated worktree and "
+                    "the foreground path has none. Run with --yolo for an "
+                    "isolated background writer, or unset "
+                    "NX_SUBAGENT_WORKTREE for a shared-tree foreground agent.")
+            # No isolation requested: don't burn a turn on a refusal when a
+            # foreground spawn works — downgrade instead of erroring out.
             return _run_sync_agent(instruction, max_turns, tier=t, scope=scope)
         if st.client is None or st.MODEL is None:
             return "ERROR: no active model source"

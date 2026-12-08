@@ -132,9 +132,9 @@ BACKGROUND_GUIDANCE = (
 # legitimate user default) never fires it: only an explicit async:false does.
 YOLO_ASYNC_GUIDANCE = (
     "[Runtime note: this session runs in yolo mode — background (async) "
-    "write-tier sub-agents are permitted and run concurrently; async:false is "
-    "only needed when you must have the answer this turn. Prefer omitting "
-    "async and spawning independent write agents in one turn.]"
+    "write-tier sub-agents are permitted and run concurrently. Omit async and "
+    "spawn independent write agents in one turn; async:false is a legacy "
+    "foreground path only when the user set NX_SUBAGENT_ASYNC=0.]"
 )
 
 # Same pattern as BACKGROUND_GUIDANCE above: paid once, only in sessions where

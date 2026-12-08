@@ -59,6 +59,17 @@ def test_write_tier_async_downgrades_to_foreground_without_yolo(tmp_path, monkey
     assert out == "fg ok" and captured["tier"] == "implement"
 
 
+def test_write_tier_downgrade_refuses_when_worktree_enabled(tmp_path, monkeypatch):
+    """A foreground downgrade must not silently bypass requested isolation."""
+    _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(nx, "NX_SUBAGENT_WORKTREE", 1, raising=False)
+    monkeypatch.setattr(nx._state, "YOLO", False)
+    out = S.spawn_agent("x", tier="implement", **{"async": "true"})
+    assert out.startswith("ERROR:")
+    assert "worktree" in out.lower()
+    assert "shared-tree" in out
+
+
 def test_write_tier_async_allowed_under_yolo(tmp_path, monkeypatch):
     # 0.96.1: a yolo session's approval gate auto-approves quiet writes
     # (_approval._confirm's quiet path returns True on YOLO), so a background

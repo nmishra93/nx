@@ -757,6 +757,14 @@ def model_turn(messages: list[Message], reasoning_loop_cut_count: int = 0, malfo
         fallback_chars=parser.streamed_chars + sum(len(part) for part in parser.reasoning_parts),
         fallback_prompt_chars=lambda: sum(len(str(m.get("content") or "")) for m in messages),
     )
+    # Per-job attribution (parallel to the session totals above; never added
+    # to them). A child's calls already landed in the active session metrics;
+    # this records WHICH job produced them.
+    try:
+        from ._jobmetrics import note_model as _note_job_model
+        _note_job_model(_normalize_usage(parser.usage, parser.timings))
+    except Exception:  # noqa: BLE001 — telemetry must never break a turn
+        pass
     # v2 usage metrics: one model_call event per settled stream — the same
     # common path, so error early-returns below are counted too. Tokens ride
     # along when the server reported them (the _normalize_usage shape); TTFT

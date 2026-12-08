@@ -51,7 +51,7 @@ def test_non_yolo_note_unchanged(monkeypatch):
     monkeypatch.setattr(st, "YOLO", False)
     content = d._load_delegation_note()["content"]
     assert "work only in yolo mode" in content
-    assert "async=false so approval prompts can show" in content
+    assert "harness runs the write agent in the foreground" in content
     assert content.endswith("review/merge of what agents produced.]")
     assert d.DELEGATION_NOTE_MARKER in content
 

@@ -35,26 +35,28 @@ DELEGATION_GUIDANCE = (
     "search_files/read_file. Multi-file edits you haven't started yet are a "
     "prime write-delegation candidate: hand each one to an agent (see below) "
     "instead of editing serially yourself.\n"
-    "- spawn_agent is backgrounded by default: you get a job id now and the "
-    "answer arrives as a [Runtime note] plus report path on a later turn; "
-    "async=false runs it in the foreground instead.]"
+    "- spawn_agent is backgrounded: you get a job id now and the answer "
+    "arrives as a [Runtime note] plus report path on a later turn. Do not pass "
+    "async=false to force foreground; in the normal configuration it is "
+    "accepted for compatibility and ignored.]"
 )
 
 # The second write-tier bullet's background-mode sentence, chosen at note
 # BUILD time by the live yolo posture (st.YOLO, fixed during nx package init
 # from --yolo/--approval/NX_APPROVAL). The note is injected once at session
 # start, so a yolo session must hear that background write agents ARE
-# permitted — the pessimistic default wording makes yolo models pass
-# async:false everywhere and serialize work that should fan out concurrently.
+# permitted. Since 0.170.1 async=false is ignored in the normal configuration;
+# the text must not teach a foreground escape hatch that does not exist.
 _WRITE_BG_YOLO = (
     "This session runs in yolo mode: background (async, the default) write "
     "agents ARE permitted — spawn independent write agents in one turn so "
-    "they run concurrently; use async:false only when you need the answer "
-    "this turn."
+    "they run concurrently. Do not pass async=false to force foreground; it "
+    "is ignored in the normal configuration."
 )
 _WRITE_BG_NON_YOLO = (
     "Background (async, the default) write agents work only in yolo mode; "
-    "without yolo pass async=false so approval prompts can show."
+    "without yolo the harness runs the write agent in the foreground so "
+    "approval prompts can show."
 )
 
 

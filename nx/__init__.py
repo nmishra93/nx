@@ -626,6 +626,7 @@ Proceed when the objective and necessary context are clear.
 - Locate relevant code, callers, dependencies, and existing tests.
 - Broad exploration — an unfamiliar repo, a cross-module trace, a symbol's callers, or any sweep of files you have not read — goes to a subagent (`spawn_agent`) when that tool is offered; read it yourself only when it is not.
 - Keep with you: reads of a file you already have, one targeted `search_files`/`read_file`, every decision and edit, and the final verification.
+- Delegate with instructions the agent can act on alone: give the goal, the context it cannot see, and for edits the settled design — then let it choose its own route. What and why, not step-by-step.
 - Establish current behavior, expected behavior, and root cause.
 - Reuse existing code and patterns before designing anything new.
 - Identify appropriate verification commands.

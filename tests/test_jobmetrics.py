@@ -122,6 +122,27 @@ def test_finish_killed_status_is_not_error():
     assert jm.finish("job-k", status="killed", turns=2)["status"] == "killed"
 
 
+def test_finish_prunes_oldest_finished_entries():
+    """0.181.2: the registry is bounded — finished entries oldest-first are
+    dropped past MAX_FINISHED_JOBS, running entries and __parent__ survive."""
+    jm.MAX_FINISHED_JOBS = 3
+    for i in range(5):
+        jm.start(f"job-{i}")
+        jm.finish(f"job-{i}", status="done", turns=1)
+    assert jm.get("job-0") is None and jm.get("job-1") is None
+    assert jm.get("job-2") is not None and jm.get("job-4") is not None
+    # __parent__ never prunes
+    jm._fold("__parent__", {"report_read_bytes": 10})
+    jm.start("job-9")
+    jm.finish("job-9", status="done")
+    assert jm.get("__parent__") is not None
+    # a still-running entry keeps its counters
+    jm.start("job-live")
+    jm.start("job-10")
+    jm.finish("job-10", status="done")
+    assert jm.get("job-live") is not None
+
+
 def test_thread_isolation():
     jm.start("main-job")
     got = {}

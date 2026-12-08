@@ -156,6 +156,35 @@ def test_note_status_lead_in_classification():
     assert _note_status("agent was NOT started — refusal")[0] == "refused"
 
 
+def test_quoted_note_in_assistant_prose_fabricates_nothing():
+    """0.181.2: _NOTE_RE is anchored to the real producer tag
+    ("[Runtime note: background sub-agent <id>"); bare prose quoting a
+    sibling's note must not create a ledger entry — the ledger is
+    append-only, so a phantom would persist forever."""
+    prose = ("The note said: background sub-agent agent-9-aaaa09 finished "
+             "and everything passed. Full report: /tmp/x/agent-9-aaaa09.md")
+    assert jobs_in_region([{"role": "assistant", "content": prose}]) == {}
+    real = ("[Runtime note: background sub-agent agent-9-aaaa09 after 3/100 "
+            "turns finished. Its answer:\nok.\nFull report: "
+            "/tmp/nx/agents/agent-9-aaaa09.md]")
+    recs = jobs_in_region([{"role": "user", "content": real}])
+    assert recs["agent-9-aaaa09"]["status"] == "delivered", recs
+
+
+def test_sync_result_ids_come_from_its_report_path_only():
+    """0.181.2: a sync result's job id derives from its report path — the
+    only place _lean_result puts the id. Prose in the same text quoting a
+    sibling id must not be swept into an entry."""
+    sync = ("[sub-agent finished]\nAnswer in hand.\n"
+            "Full report: /tmp/nx/agents/agent-5-bbbb05.md\n\n"
+            "( prose quoting agent-7-cccc07 )")
+    recs = jobs_in_region([{"role": "tool", "content": sync}])
+    assert set(recs) == {"agent-5-bbbb05"}, recs
+    # no report path -> no entry at all (nothing durable would be lost)
+    bare = "[sub-agent finished]\nprose mentioning agent-8-eeee08 only."
+    assert jobs_in_region([{"role": "tool", "content": bare}]) == {}
+
+
 def test_report_read_back_counts_as_consumed():
     """An answer that arrived in an EARLIER fold (so this region only shows the
     report being read) must not look pending — that is the re-spawn trigger."""

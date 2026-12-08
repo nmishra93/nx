@@ -61,7 +61,14 @@ JOB_ID_RE = re.compile(r"\bagent-\d+-[0-9a-f]{4,}\b")
 _SPAWN_RE = re.compile(r"\[background sub-agent\]\s*job\s+(agent-\d+-[0-9a-f]{4,})"
                        r"(\s*\(queued\))?")
 _INSTRUCTION_RE = re.compile(r"^instruction:\s*(.+)$", re.MULTILINE)
-_NOTE_RE = re.compile(r"background sub-agent\s+(agent-\d+-[0-9a-f]{4,})"
+# 0.181.2: anchored to the producer's tag prefix. The old pattern matched bare
+# prose ("background sub-agent agent-1-… finished"), so an assistant answer or
+# orchestrator narration QUOTING a sibling's note fabricated a ledger entry for
+# a job this region never spawned — and the ledger is append-only, so the
+# phantom persisted. Every real note opens with "[Runtime note: background
+# sub-agent <id>" (nx/_subagent.py _announce…).
+_NOTE_RE = re.compile(r"\[Runtime note:\s*background sub-agent\s+"
+                      r"(agent-\d+-[0-9a-f]{4,})"
                       r"(?:\s+after\s+\d+/\d+\s+turns)?\s+(.*)", re.DOTALL)
 _SYNC_RE = re.compile(r"\[sub-agent\s+(finished|failed|stopped early[^\]]*)\]")
 _REPORT_RE = re.compile(r"Full report:\s*([^\s—]+)")
@@ -230,10 +237,13 @@ def jobs_in_region(msgs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             status = ("failed" if sm.group(1).startswith("failed")
                       else "partial" if sm.group(1).startswith("stopped early")
                       else "finished")
-            rm = _REPORT_RE.search(text)
-            ids = JOB_ID_RE.findall(text)
-            if not ids and rm:
-                ids = [_report_job_id(rm.group(1))]
+            # 0.181.2: the id comes from the result's report path only.
+            # `_lean_result` puts the job id nowhere in its body except the
+            # path, and scanning the surrounding text (the old behavior) let a
+            # quoted sibling id — or the next message in the same string — be
+            # swept into an entry for a job this result is not about.
+            rm = _REPORT_RE.search(text, sm.end())
+            ids = [_report_job_id(rm.group(1))] if rm else []
             for job_id in ids:
                 rec = _touch(job_id)
                 if rm and not rec["report"]:

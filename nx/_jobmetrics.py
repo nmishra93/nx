@@ -24,9 +24,32 @@ _LOCK = threading.Lock()
 _JOBS: dict[str, dict[str, Any]] = {}
 _CURRENT = threading.local()
 
+# Finished entries kept after pruning (0.181.2). Matches the job-record floor
+# in nx/_subagent._MAX_FINISHED_AGENTS so the telemetry and the /bg history
+# cover the same window; 0 disables pruning (bounded only by the session).
+MAX_FINISHED_JOBS = 20
+
 
 def _now() -> float:
     return time.time()
+
+
+def _prune_locked() -> None:
+    """Drop finished entries oldest-first down to MAX_FINISHED_JOBS.
+
+    Caller holds _LOCK. Only entries with finished_at set are candidates —
+    a job still running (or one whose attribution is still arriving) keeps
+    its counters; __parent__ never ages (it is cumulative session-wide).
+    """
+    if MAX_FINISHED_JOBS <= 0:
+        return
+    done = [(jid, rec) for jid, rec in _JOBS.items()
+            if jid != "__parent__" and rec.get("finished_at")]
+    if len(done) <= MAX_FINISHED_JOBS:
+        return
+    done.sort(key=lambda pair: pair[1]["finished_at"])
+    for jid, _ in done[: len(done) - MAX_FINISHED_JOBS]:
+        _JOBS.pop(jid, None)
 
 
 def current_job() -> str | None:
@@ -74,8 +97,11 @@ def finish(job_id: str, *, status: str = "", turns: int = 0,
            elapsed_ms: float | None = None) -> dict[str, Any] | None:
     """Close a job and return an immutable-ish snapshot for logging.
 
-    The registry entry is retained so the parent can render a completed
-    fan-out, but it is bounded by the caller's job-record eviction policy.
+    The registry is pruned here (0.181.2) to MAX_FINISHED_JOBS entries,
+    finished-oldest-first: nothing else evicts, so an unpruned registry grew
+    without bound in a long-lived REPL with many spawns. The floor keeps the
+    recent fan-out renderable (the same job history /bg shows); __parent__ is
+    cumulative session-wide and never pruned.
     """
     if not job_id:
         return None
@@ -89,6 +115,7 @@ def finish(job_id: str, *, status: str = "", turns: int = 0,
                              if elapsed_ms is not None else
                              round((_now() - rec["started_at"]) * 1000.0, 3))
         rec["finished_at"] = _now()
+        _prune_locked()
         return dict(rec)
 
 

@@ -26,8 +26,8 @@ import pytest  # noqa: E402
 
 from nx import _prompts as P  # noqa: E402
 from nx._delegation_ledger import (  # noqa: E402
-    DIGEST_DELEGATION_LOG_HEADER, delegation_ledger_block, jobs_in_region,
-    ledger_job_ids,
+    DIGEST_DELEGATION_LOG_HEADER, _note_status, delegation_ledger_block,
+    jobs_in_region, ledger_job_ids,
 )
 
 
@@ -128,6 +128,32 @@ def test_queued_and_killed_and_sync_states():
     sync = delegation_ledger_block([{"role": "tool", "content": SYNC_RESULT}])
     assert "agent-9-cafe01 (delivered)" in sync, sync
     assert "report: /tmp/nx/agents/agent-9-cafe01.md" in sync, sync
+
+
+def test_done_note_with_failure_words_in_answer_stays_delivered():
+    """0.181.1: _note_status must read the note's FIXED lead-in, not the
+    delivered answer text — an answer that says "tests failed" must not
+    reclassify a successfully delivered job, or the ledger records
+    "answer NOT delivered" and the parent re-spawns finished work."""
+    note = ("[Runtime note: background sub-agent agent-2-ffff02 after 5/100 "
+            "turns finished. Its answer:\nRan the sweep; 3 tests failed, the "
+            "root cause is X.\nFull report: /tmp/nx/agents/agent-2-ffff02.md "
+            "— read_file it for the rest.]")
+    block = delegation_ledger_block([{"role": "user", "content": note}])
+    assert "agent-2-ffff02 (delivered)" in block, block
+    assert "answer delivered" in block, block
+    assert "failed" not in block.split("\n")[1], block
+
+
+def test_note_status_lead_in_classification():
+    """The five exit shapes classify off the lead-in alone (0.181.1)."""
+    assert _note_status("agent finished. Its answer:\nwe failed there")[0] \
+        == "finished"
+    assert _note_status("agent was KILLED by the parent")[0] == "killed"
+    assert _note_status("agent FAILED: api timeout")[0] == "failed"
+    assert _note_status("agent hit its turn/token budget and stopped early "
+                        "— PARTIAL")[0] == "partial"
+    assert _note_status("agent was NOT started — refusal")[0] == "refused"
 
 
 def test_report_read_back_counts_as_consumed():

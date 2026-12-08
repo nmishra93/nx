@@ -115,6 +115,13 @@ def test_finish_snapshot_and_idempotent_start():
     assert jm.finish("missing") is None
 
 
+def test_finish_killed_status_is_not_error():
+    """0.181.1: a cooperatively killed agent finalizes its telemetry as
+    "killed", not "error" — the exception path carries its true state."""
+    jm.start("job-k", tier="read")
+    assert jm.finish("job-k", status="killed", turns=2)["status"] == "killed"
+
+
 def test_thread_isolation():
     jm.start("main-job")
     got = {}

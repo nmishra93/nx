@@ -1833,6 +1833,7 @@ def _run_sync_agent_body(instruction: str, max_turns: int, tier: str = "read",
                     note_progress(f"write-churn ESCALATION sent (turn {_steps[0]}, still no edits)")
 
     summary = None
+    _jm_status = ""  # telemetry status when the loop ends without a summary
     try:
         _prev_job = _jm.bind(job_id) if _jm is not None else None
         try:
@@ -1846,14 +1847,16 @@ def _run_sync_agent_body(instruction: str, max_turns: int, tier: str = "read",
             if _jm is not None:
                 _jm.restore(_prev_job)
     except _SubagentKilled:
+        _jm_status = "killed"  # cooperative cancel: not an error (0.181.1)
         raise  # kill_subagent: finalize in _run_async_agent as "killed"
     except Exception as e:  # noqa: BLE001 — a failed subagent is a tool error, not a crash
+        _jm_status = "error"
         return f"ERROR: sub-agent failed: {type(e).__name__}: {e}"
     finally:
         if _jm is not None:
             try:
                 _st = (summary.get("status") if isinstance(summary, dict)
-                       else "error")
+                       else _jm_status)
                 _jm.finish(job_id, status=str(_st or ""), turns=_steps[0])
             except Exception:  # noqa: BLE001
                 pass

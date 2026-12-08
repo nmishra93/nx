@@ -98,14 +98,21 @@ def _note_status(tail: str) -> "tuple[str, str]":
     m = _EXIT_RE.search(tail)
     if m:
         exit_state = m.group(1).strip()
+    # Status keywords come from the note's FIXED lead-in only ("finished",
+    # "hit its turn/token budget and stopped early", "was KILLED…", "was NOT
+    # started…"), not from the delivered answer: a done note's tail includes
+    # the child's answer text, and an answer saying "tests failed" must not
+    # reclassify a successfully delivered job as failed (0.181.1). The lead-in
+    # ends at "Its answer:" / "stopped early —"/ the first sentence break.
     low = tail.lower()
+    lead = re.split(r"its answer:|full report:|\.(?:\s|$)", low, maxsplit=1)[0]
     if "was not started" in low:
         return "refused", exit_state
-    if "failed" in low:
+    if "failed" in lead or "error" in lead:
         return "failed", exit_state
-    if "killed" in low:
+    if "killed" in lead:
         return "killed", exit_state
-    if "partial" in low:
+    if "stopped early" in lead or "partial" in lead:
         return "partial", exit_state
     return "finished", exit_state
 

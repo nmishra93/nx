@@ -176,6 +176,15 @@ import nx as m  # noqa: E402
 # <user edit>: SYSTEM prompt updated; measured floor 6163 > 6000. Budget raised
 # 6000 -> 6500 at the user's direction (2024 ledger convention: deliberate
 # one-shot widening; the guard fails loudly once 6500 is crossed).
+# 0.180.0: SYSTEM §2 Investigate now splits exploration by breadth — a BROAD sweep
+# (unfamiliar repo, cross-module trace, symbol callers, files not yet read) is
+# delegated to `spawn_agent` when that tool is offered, while the reads the parent
+# keeps (a file already in hand, one targeted search_files/read_file), the
+# decisions, the edits and the final verification stay with it. Two sentences
+# (+~155 tok by chars/3.5, this test's method), and the guard measures them with
+# NX_SUBAGENTS forced off — so the always-on floor pays for the routing rule while
+# the tool itself stays gated. Measured floor 6163 -> 6317. BUDGET_TOKENS stays
+# 6500: headroom absorbs it (the near-cap window still leaves ~130 tok).
 BUDGET_TOKENS = _env_int("NX_FLOOR_BUDGET", 6500)  # hard: recorded, justified
 # Near-cap window (see the assert at the bottom of the budget test): failing
 # within this many tokens of BUDGET_TOKENS. 50 = one small schema tweak of

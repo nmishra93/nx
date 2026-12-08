@@ -624,7 +624,8 @@ Proceed when the objective and necessary context are clear.
 ## 2. Investigate
 
 - Locate relevant code, callers, dependencies, and existing tests.
-- Read targeted files; expand investigation only when necessary.
+- Broad exploration — an unfamiliar repo, a cross-module trace, a symbol's callers, or any sweep of files you have not read — goes to a subagent (`spawn_agent`) when that tool is offered; read it yourself only when it is not.
+- Keep with you: reads of a file you already have, one targeted `search_files`/`read_file`, every decision and edit, and the final verification.
 - Establish current behavior, expected behavior, and root cause.
 - Reuse existing code and patterns before designing anything new.
 - Identify appropriate verification commands.
@@ -947,6 +948,7 @@ from ._dispatch import (
     _messages_show_prior_multi_edit_nudge, _messages_show_prior_delegation_nudge,
     _initial_messages,
     BACKGROUND_GUIDANCE, MULTI_EDIT_GUIDANCE, DELEGATION_STREAK_NOTICE,
+    BASH_EXPLORATION_NOTICE,
     _MULTI_EDIT_NUDGE_THRESHOLD, _DELEGATION_NUDGE_THRESHOLD,
     _CACHEABLE_READ_TOOLS, _tool_cache_key, _invalidate_tool_cache_path,
     _invalidate_tool_list_cache, _TOOL_GATES, search_tools,

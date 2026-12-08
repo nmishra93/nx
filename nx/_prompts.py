@@ -103,6 +103,20 @@ DIGEST_SUMMARY_LABEL = "Summary:"
 DIGEST_USER_LOG_HEADER = ("--- USER TURN LOG (verbatim, harness-generated; "
                           "do not restate) ---")
 
+# Header of the delegated-work ledger the HARNESS writes after the user-turn log
+# (0.180.0). Same contract as the log above, different subject: the sub-agent /
+# batch jobs whose spawn-and-answer turns got folded away by THIS fold. Delegation
+# state is the one thing a model-written digest reliably loses — a job's id, its
+# report path and whether its answer was already read are facts the harness
+# knows exactly, and losing them after a fold makes the parent re-spawn work that
+# already ran (or wait for an answer that already arrived). `_delegation_ledger.
+# delegation_ledger_block()` writes it from the folded region only, so a repeat
+# fold restates nothing that an earlier ledger already carried. Load-bearing for
+# the dedupe/continuation scanner (`ledger_job_ids`) — reword it and the next
+# fold re-lists every job it already listed.
+DIGEST_DELEGATION_LOG_HEADER = ("--- DELEGATED WORK LOG (verbatim, "
+                                "harness-generated; do not restate) ---")
+
 COMPRESS_DIGEST_PROMPT = (
     "You write the handoff digest that replaces the earlier part of a coding-"
     "agent session after context compression. The next turn sees ONLY this "
@@ -110,8 +124,9 @@ COMPRESS_DIGEST_PROMPT = (
     "and work must continue as if nothing had been forgotten.\n\n"
     "Output every numbered section below, in order, with content under each "
     "heading. No preamble before the first heading, no closing remarks after "
-    "the last. The harness appends its own verbatim USER TURN LOG after your "
-    "sections — do not reproduce it, and never attribute a bracketed harness "
+    "the last. The harness appends its own verbatim USER TURN LOG and DELEGATED "
+    "WORK LOG (sub-agent jobs, their status and report paths) after your "
+    "sections — do not reproduce either, and never attribute a bracketed harness "
     "note to the user.\n\n"
     "1. PRIMARY REQUEST AND INTENT — what the user asked for, in their terms, "
     "plus every constraint and preference they stated (tone, style, tooling, "

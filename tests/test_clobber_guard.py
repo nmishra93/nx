@@ -49,7 +49,7 @@ def test_append_is_not_a_truncation():
 
 def test_fd_duplication_is_not_a_file_truncation():
     p = _seed()
-    assert clobber_targets("cmd 2>&1 | tee " + p) == []
+    assert clobber_targets("cmd 2>&1 | tee " + p) == [p]  # tee target is a real truncation (0.181.0)
     assert clobber_targets("cmd >" + p + " 2>&1") == [p]  # the > still truncates
 
 
@@ -82,6 +82,73 @@ def test_no_redirection_no_match():
     p = _seed()
     assert clobber_targets("grep x " + p) == []
     assert _redirect_targets("echo done") == []
+
+
+def test_tee_truncate_matches():
+    # 0.181.0: `grep '>' data.fasta | tee data.fasta` — the FASTA-header
+    # hunting idiom — used to bypass the redirection-only guard entirely.
+    p = _seed("data.fasta", ">s1\nACGT\n")
+    assert clobber_targets("grep '>' " + p + " | tee " + p) == [p]
+
+
+def test_tee_append_is_free():
+    p = _seed("data.fasta", ">s1\nACGT\n")
+    assert clobber_targets("cmd | tee -a " + p) == []
+    assert clobber_targets("cmd | tee --append " + p) == []
+
+
+def test_tee_flags_are_not_operands():
+    p = _seed()
+    assert clobber_targets("cmd | tee -p " + p) == [p]
+    assert clobber_targets("cmd | tee -p -i " + p) == [p]
+
+
+def test_truncate_zero_matches():
+    p = _seed()
+    assert clobber_targets("truncate -s 0 " + p) == [p]
+
+
+def test_cp_devnull_matches():
+    p = _seed()
+    assert clobber_targets("cp /dev/null " + p) == [p]
+
+
+def test_dd_of_matches():
+    p = _seed()
+    assert clobber_targets("dd if=/dev/zero of=" + p + " bs=1 count=0") == [p]
+
+
+def test_sort_inplace_matches_but_distinct_output_is_free():
+    p = _seed()
+    assert clobber_targets("sort " + p + " -o " + p) == [p]
+    out2 = os.path.join(_tmp, "sorted.txt")
+    assert clobber_targets("sort " + p + " -o " + out2) == []
+
+
+def test_no_space_redirect_matches():
+    p = _seed()
+    assert clobber_targets("python x.py>" + p) == [p]
+    assert clobber_targets("python x.py 2>" + p) == [p]
+
+
+def test_relative_target_resolves_against_cwd():
+    # 0.181.0: the guard used to stat the process cwd, so a sub-agent in a
+    # worktree (or `cd dir && …`) skipped the prompt while the real file
+    # died. Relative targets must resolve against the shell's cwd argument.
+    d = os.path.join(_tmp, "sub")
+    os.makedirs(d, exist_ok=True)
+    rel = "data.fasta"
+    p = os.path.join(d, rel)
+    with open(p, "w") as f:
+        f.write(">s1\nACGT\n")
+    assert clobber_targets("grep '>' " + rel + " > " + rel, cwd=d) == [p]
+    assert clobber_targets("grep '>' " + rel + " > " + rel) == []  # wrong-dir stat skips, as before
+
+
+def test_guard_message_shows_command():
+    from nx._clobber import clobber_guard_message
+    msg = clobber_guard_message(["a.fasta"], "grep '>' x | tee a.fasta && echo done")
+    assert "grep '>' x" in msg and "TRUNCATES" in msg
 
 
 def test_kill_switch():

@@ -56,11 +56,22 @@ from ._env import _env_int
 # A truncating redirection target. Matches:
 #   > path        >> would not match     >| path counts (noclobber override)
 #   2> path       &> path                 i>&j is FD duplication, NOT a file
+#   cmd>path (no whitespace before >) is caught by _NOSPACE_REDIR_RE below —
+#   `python x.py>data.fasta` is caught too (0.181.0); `>=`, `>>`, `>&` are not.
 # The target is a POSIX word: no quotes handling beyond the simple quoted
 # form (the guard is a heuristic backstop, not a shell parser — the write
 # fence's docstring covers why full shell parsing is out of scope).
 _REDIR_RE = re.compile(
     r"(?:^|[\s;|&(])(\d*&?>{1,2}\|?|\d*>+)\s*(\"[^\"]*\"|'[^']*'|[^\s;&|)<>]+)"
+)
+
+# No-space redirection after a word character: `python x.py>data.fasta`. The
+# main pattern above needs a shell boundary before the operator, which a
+# filename's last letter is not. The lookahead excludes `>=` (comparison),
+# `>>` (append, handled with its own op) and `>&` (FD duplication) — a miss
+# is one unfired prompt, a false hit only costs one prompt.
+_NOSPACE_REDIR_RE = re.compile(
+    r"\w(\d*?>)(?![>=|&])(\"[^\"]*\"|'[^']*'|[^\s;&|)<>]+)"
 )
 
 # FD-duplication forms (2>&1) and append (>>) are not truncations.
@@ -85,6 +96,101 @@ _NEVER_EXEMPT_RE = re.compile(
     r"(^|/)(\.[^/]*|[^/]*\.(lock|env|pem|key))$|env$|cred", re.I
 )
 
+# Non-redirection truncation shapes (0.181.0): the guard was redirection-only
+# by design, but the incident that shaped it has siblings agents produce
+# constantly — `grep '>' data.fasta | tee data.fasta` (the FASTA-header
+# hunting idiom), `truncate -s 0 f`, `cp /dev/null f`, `sort f -o f` — all
+# silently destroying a populated file with no prompt. Same
+# existing/non-empty/exemption rules as the redirect scan; each shape is a
+# narrow literal match, a miss is one unfired prompt.
+# `tee -a`/`tee --append` append and are excluded like `>>`.
+
+
+def _tee_targets(command: str) -> list[str]:
+    """Targets `command`'s `tee` invocations would REPLACE (no -a/--append)."""
+    out: list[str] = []
+    for seg in re.split(r"[;|&()]", command):
+        toks = seg.split()
+        while toks and toks[0] in ("sudo", "command", "exec"):
+            toks = toks[1:]
+        if not toks or toks[0].rsplit("/", 1)[-1] != "tee":
+            continue
+        append = False
+        operands: list[str] = []
+        for a in toks[1:]:
+            if a == "--":
+                append = False
+            elif a in ("-a", "--append"):
+                append = True
+            elif a.startswith("-") and a != "-":
+                continue  # -p, -i, combined short flags: not operands
+            else:
+                operands.append(a)
+        if append:
+            continue
+        # tee writes every operand; the last is also its positional output.
+        out.extend(operands)
+    return out
+
+
+def _truncate_targets(command: str) -> list[str]:
+    """Files `truncate -s 0`-style invocations would empty."""
+    out: list[str] = []
+    for seg in re.split(r"[;|&()]", command):
+        toks = seg.split()
+        if not toks or toks[0].rsplit("/", 1)[-1] != "truncate":
+            continue
+        for a in toks[1:]:
+            if not a.startswith("-"):
+                out.append(a)
+    return out
+
+
+def _null_copy_targets(command: str) -> list[str]:
+    """Files emptied by `cp /dev/null f` / `dd of=f`-style invocations."""
+    out: list[str] = []
+    for seg in re.split(r"[;|&()]", command):
+        toks = seg.split()
+        if len(toks) < 3:
+            continue
+        bin_ = toks[0].rsplit("/", 1)[-1]
+        if bin_ == "cp" and toks[1] in ("/dev/null", "/dev/zero"):
+            out.extend(t for t in toks[2:] if not t.startswith("-"))
+        elif bin_ == "dd":
+            for a in toks[1:]:
+                if a.startswith("of=") and a[3:]:
+                    out.append(a[3:])
+    return out
+
+
+def _inplace_output_targets(command: str) -> list[str]:
+    """Files a tool both READS and overwrites via its own output flag:
+    `sort f -o f` (GNU sort's documented in-place idiom). `sort -o out in`
+    with distinct paths is left alone."""
+    out: list[str] = []
+    for seg in re.split(r"[;|&()]", command):
+        toks = seg.split()
+        if not toks or toks[0].rsplit("/", 1)[-1] != "sort":
+            continue
+        for i, a in enumerate(toks[1:]):
+            if a in ("-o", "--output") and i + 2 < len(toks):
+                target = toks[i + 2]
+                if target in toks:
+                    out.append(target)
+    return out
+
+
+def _bin_truncate_targets(command: str) -> list[str]:
+    """Every non-redirection truncation target the narrow shape scans find."""
+    out: list[str] = []
+    for finder in (_tee_targets, _truncate_targets, _null_copy_targets,
+                   _inplace_output_targets):
+        for t in finder(command):
+            t = os.path.expanduser(t)
+            if t and "$" not in t and t not in out:
+                out.append(t)
+    return out
+
 
 def _redirect_targets(command: str) -> list[str]:
     """Paths that ``command`` would truncate, best effort. Quoted targets are
@@ -102,16 +208,31 @@ def _redirect_targets(command: str) -> list[str]:
         target = os.path.expanduser(target)
         if target and "$" not in target:
             out.append(target)
+    for m in _NOSPACE_REDIR_RE.finditer(command):
+        target = m.group(2)
+        if target[0] in "\"'":
+            target = target[1:-1]
+        target = os.path.expanduser(target)
+        if target and "$" not in target and target not in out:
+            out.append(target)
     return out
 
 
-def clobber_targets(command: str) -> list[str]:
+def clobber_targets(command: str, cwd: str | None = None) -> list[str]:
     """Existing, non-empty files `command` would truncate. Empty list =
-    nothing at risk (or nothing checkable)."""
+    nothing at risk (or nothing checkable).
+
+    0.181.0: relative targets resolve against `cwd` (the shell's cwd for the
+    command) when given, not the process cwd — a sub-agent in a worktree or
+    a `cd dir && cmd > f` otherwise stats the wrong file and silently skips
+    the prompt while the real file is truncated."""
     if not _env_int("NX_CLOBBER_GUARD", 1):
         return []
     hits: list[str] = []
-    for target in _redirect_targets(command):
+    targets = _redirect_targets(command) + _bin_truncate_targets(command)
+    for target in targets:
+        if not os.path.isabs(target) and cwd:
+            target = os.path.join(cwd, target)
         try:
             st = os.stat(target)
         except OSError:
@@ -135,13 +256,19 @@ def clobber_targets(command: str) -> list[str]:
     return hits
 
 
-def clobber_guard_message(targets: list[str]) -> str:
+def clobber_guard_message(targets: list[str], command: str | None = None) -> str:
     """The prompt line for a clobbering command — phrased as the question the
-    user actually needs to answer (destroy these files' contents?)."""
+    user actually needs to answer (destroy these files' contents?).
+
+    0.181.0: shows the (truncated) command when given — answering this prompt
+    previously approved a chained `… && <anything>` sight-unseen, because
+    the guard firing skips the ordinary _confirm."""
     names = ", ".join(targets[:3]) + ("…" if len(targets) > 3 else "")
+    cmd = f"\n  command: {command[:160]}" if command else ""
     return (
         f"  TRUNCATES existing file(s): {names}. Their current contents will "
-        f"be replaced (no backup taken). Run anyway? [Y/n/esc] ")
+        f"be replaced (no backup taken).{cmd}\n"
+        f"  Run anyway? [Y/n/esc] ")
 
 
 # --- the git-index guard ------------------------------------------------------

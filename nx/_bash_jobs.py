@@ -880,7 +880,7 @@ def run_bash(command: str, timeout: int | None = None,
         # dotfile is unrecoverable in a way a mere failed command is not.
         # Precedent: the secret guard above. NX_CLOBBER_GUARD=0 disables.
         from ._clobber import clobber_targets, clobber_guard_message
-        clobber = clobber_targets(command) or None
+        clobber = clobber_targets(command, cwd=_cwd) or None
         if clobber:
             from ._subagent import _subagent_quiet
             if _subagent_quiet():
@@ -891,7 +891,7 @@ def run_bash(command: str, timeout: int | None = None,
             from ._approval import _paused_spinner
             with _paused_spinner():
                 choice = _m._ask_approval(
-                    clobber_guard_message(clobber), allow_hint=None)
+                    clobber_guard_message(clobber, command), allow_hint=None)
             if choice == "esc":
                 from ._approval import _EscToChat
                 raise _EscToChat(f"run: {command}")

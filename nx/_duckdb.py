@@ -153,6 +153,29 @@ def duckdb_query(sql: str, database: str = "", format: str = "box",
         if not _is_read_only(sql):
             from ._bash_jobs import _confirm  # lazy: avoid an import cycle
             first = sql.strip().splitlines()[0][:120]
+            # Clobber backstop (0.183.0): a mutating statement can still
+            # TRUNCATE an existing file (COPY … TO 'data.fasta' replaces its
+            # contents). Same deterministic guard run_bash uses — YOLO does
+            # not skip it, and a quiet sub-agent refuses.
+            from ._clobber import clobber_targets, clobber_guard_message
+            from ._subagent import _subagent_quiet
+            targets = clobber_targets(sql, cwd=st.PROJECT_ROOT or None)
+            if targets:
+                if _subagent_quiet():
+                    return (f"ERROR: SQL would truncate existing file(s) "
+                            f"{', '.join(targets[:3])}; refused in a "
+                            "background sub-agent — let the parent run it")
+                import nx as _m
+                from ._approval import _paused_spinner
+                with _paused_spinner():
+                    choice = _m._ask_approval(
+                        clobber_guard_message(targets, sql[:160]),
+                        allow_hint=None)
+                if choice == "esc":
+                    from ._approval import _EscToChat
+                    raise _EscToChat(f"run duckdb: {first}")
+                if choice != "y":
+                    return "DENIED by user"
             if not _confirm(f"run duckdb: {first}"):
                 return "DENIED by user"
         timeout = _env_int("NX_DUCKDB_TIMEOUT", _DEFAULT_TIMEOUT)

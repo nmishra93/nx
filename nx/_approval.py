@@ -238,18 +238,31 @@ def _ask_approval(prompt: str, allow_hint: Optional[str] = None,
             it for the action in front of them, not just the next one.
     """
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        ans = input(prompt).strip().lower()
-        if ans in ("", "y", "yes"):
+        # 0.183.0: a non-TTY stdin has no human behind it — a queued newline
+        # (or a closed pipe) must not be read as consent. The documented
+        # Enter-default is a TTY affordance; here an empty/EOF answer DENIES.
+        try:
+            ans = input(prompt).strip().lower()
+        except EOFError:
+            return "n"
+        if ans in ("y", "yes"):
             return "y"
         if ans in ("esc", "e", "\x1b"):
             return "esc"
         if ans in ("a", "always"):
             return "a"
-        if ans == "n":
+        if ans == "n" or ans == "":
             return "n"
         notice("Unrecognized response; please enter Y, n, a (always), or esc.")
         return _ask_approval(prompt, allow_hint)
     fd = sys.stdin.fileno()
+    # 0.183.0: keystrokes typed ahead for the chatbox while no reader was
+    # armed sit in the tty input queue and would be consumed as the answer.
+    try:
+        import termios
+        termios.tcflush(fd, termios.TCIFLUSH)
+    except Exception:
+        pass  # not a local tty / no termios: degrade to unflushed
     with raw_mode(fd):
         sys.stdout.write(prompt)
         sys.stdout.flush()

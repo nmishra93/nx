@@ -875,30 +875,33 @@ def run_bash(command: str, timeout: int | None = None,
         if choice != "y":
             return "DENIED by user"
     else:
-        # Clobber guard (0.104.2): a command that would TRUNCATE an existing,
-        # non-empty file forces its own prompt even in YOLO — a truncated
-        # dotfile is unrecoverable in a way a mere failed command is not.
-        # Precedent: the secret guard above. NX_CLOBBER_GUARD=0 disables.
-        from ._clobber import clobber_targets, clobber_guard_message
-        clobber = clobber_targets(command, cwd=_cwd) or None
-        if clobber:
-            from ._subagent import _subagent_quiet
-            if _subagent_quiet():
-                return (f"ERROR: command would truncate existing file(s) "
-                        f"{', '.join(clobber[:3])}; refused in a background "
-                        "sub-agent — let the parent run it")
-            import nx as _m
-            from ._approval import _paused_spinner
-            with _paused_spinner():
-                choice = _m._ask_approval(
-                    clobber_guard_message(clobber, command), allow_hint=None)
-            if choice == "esc":
-                from ._approval import _EscToChat
-                raise _EscToChat(f"run: {command}")
-            if choice != "y":
-                return "DENIED by user"
-            from ._clobberclaim import mark_clobbered
-            mark_clobbered(clobber)  # one Y clears this session's re-asks (0.125.1)
+        secret = None  # the clobber/index guards run in both arms (0.183.0)
+    # Clobber guard (0.104.2, both arms since 0.183.0): a command that would
+    # TRUNCATE an existing, non-empty file forces its own prompt even in
+    # YOLO — a truncated dotfile is unrecoverable in a way a mere failed
+    # command is not. A secret-flagged command used to skip this entirely.
+    # NX_CLOBBER_GUARD=0 disables.
+    from ._clobber import clobber_targets, clobber_guard_message
+    clobber = clobber_targets(command, cwd=_cwd) or None
+    if clobber:
+        from ._subagent import _subagent_quiet
+        if _subagent_quiet():
+            return (f"ERROR: command would truncate existing file(s) "
+                    f"{', '.join(clobber[:3])}; refused in a background "
+                    "sub-agent — let the parent run it")
+        import nx as _m
+        from ._approval import _paused_spinner
+        with _paused_spinner():
+            choice = _m._ask_approval(
+                clobber_guard_message(clobber, command), allow_hint=None)
+        if choice == "esc":
+            from ._approval import _EscToChat
+            raise _EscToChat(f"run: {command}")
+        if choice != "y":
+            return "DENIED by user"
+        from ._clobberclaim import mark_clobbered
+        mark_clobbered(clobber)  # one Y clears this session's re-asks (0.125.1)
+    if secret is None:
         # Git-index guard: a raw `git add`/`git commit`/`git reset`/… while the
         # SHARED index holds staged entries sweeps whatever is staged — maybe
         # ANOTHER session's work — into its own result (the incident a private

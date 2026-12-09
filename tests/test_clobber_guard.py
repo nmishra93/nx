@@ -205,8 +205,10 @@ def test_dedup():
 
 
 def test_session_approval_is_not_re_asked():
-    # 0.125.1: one Y clears this session's re-asks for the SAME file — without
-    # the subtraction the guard re-prompted on every later truncation of it.
+    # 0.125.1, refined 0.183.0: one Y clears this session's re-asks for the
+    # SAME file — but only while its contents are unchanged. A rewrite by
+    # any other surface invalidates the claim and the guard re-prompts
+    # (the approval covered what the user SAW, not the path forever).
     from nx._clobberclaim import approved_clobbers, mark_clobbered
     p = _seed()
     assert clobber_targets("cat > " + p) == [p]
@@ -214,6 +216,15 @@ def test_session_approval_is_not_re_asked():
     assert approved_clobbers([p]) == {p}
     assert clobber_targets("cat > " + p) == []
     assert clobber_targets("cmd > " + p + " 2>&1") == []
+    # same size, different mtime → possibly different contents → re-prompt
+    os.utime(p, None)
+    assert clobber_targets("cat > " + p) == [p]
+    mark_clobbered([p])
+    # different size → re-prompt
+    _seed("f.txt", "longer content\n")
+    assert clobber_targets("cat > " + p) == [p]
+    mark_clobbered([p])
+    assert clobber_targets("cat > " + p) == []
 
 
 def test_session_approval_is_path_normalized():
@@ -248,3 +259,22 @@ def test_session_approval_is_process_scoped_not_persisted():
          "print(clobber_targets('cat > ' + %r))" % (here, p)],
         capture_output=True, text=True)
     assert out.stdout.strip() == "[%r]" % p
+
+
+def test_nontty_approval_defaults_to_deny():
+    # 0.183.0: with no human behind stdin (pipe/closed), an empty line or EOF
+    # is NOT consent — the old `input()` default-y answered queued newlines.
+    import subprocess
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = ("import sys; sys.path.insert(0, %r); "
+            "from nx._approval import _ask_approval; "
+            "print(_ask_approval('ok? [Y/n] '))" % here)
+    for stdin_data in ("", "\n", "n\n"):
+        out = subprocess.run(
+            [sys.executable, "-c", code], input=stdin_data,
+            capture_output=True, text=True, timeout=30)
+        assert out.stdout.strip().split()[-1] == "n", (stdin_data, out.stdout)
+    out = subprocess.run(
+        [sys.executable, "-c", code], input="y\n",
+        capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip().split()[-1] == "y"

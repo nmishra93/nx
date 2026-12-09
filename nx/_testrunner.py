@@ -369,6 +369,28 @@ def run_tests(targets: str = "", **_: Any) -> str:
         return f"ERROR: run_tests: no command shape for runner {runner!r}"
     action = f"run tests: {' '.join(argv)}"
     from ._bash_jobs import _confirm  # lazy: avoid an import cycle at module load
+    # Clobber backstop (0.183.0): same deterministic guard run_bash uses —
+    # a test invocation that would truncate an existing non-empty file
+    # (a fixture redirect, a regen-over-fixture) prompts even in YOLO.
+    from ._clobber import clobber_targets, clobber_guard_message
+    targets = clobber_targets(" ".join(argv), cwd=st.PROJECT_ROOT or None)
+    if targets:
+        from ._subagent import _subagent_quiet
+        if _subagent_quiet():
+            return (f"ERROR: the test command would truncate existing "
+                    f"file(s) {', '.join(targets[:3])}; refused in a "
+                    "background sub-agent — let the parent run it")
+        import nx as _m
+        from ._approval import _paused_spinner
+        with _paused_spinner():
+            choice = _m._ask_approval(
+                clobber_guard_message(targets, " ".join(argv)[:160]),
+                allow_hint=None)
+        if choice == "esc":
+            from ._approval import _EscToChat
+            raise _EscToChat(action)
+        if choice != "y":
+            return "DENIED by user"
     if not _confirm(action):
         return "DENIED by user"
     if runner == "pytest":

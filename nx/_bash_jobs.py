@@ -27,6 +27,7 @@ from typing import Any
 
 from . import _state as st
 from ._env import _env_float, _env_int
+from ._risk import _is_readonly_exploration_bash as _is_readonly_exploration_bash
 from ._interrupt import (
     _USER_INTERRUPTED, _watch_for_interrupts, cancel_requested,
     clear_tool_cancel, register_tool_cancel,
@@ -801,8 +802,10 @@ def run_bash(command: str, timeout: int | None = None,
     """Run a shell command.
 
     Commands always run detached in their own session — they never block the agent loop.
-    If the command finishes within a short poll window (~3 s by default),
-    output is returned directly and the log file is deleted.  If it's still
+    If the command finishes within a short poll window (~3 s by default; read-only
+    exploration commands get a longer window, ~15 s, so cheap `ls`/`cat`/`grep`
+    calls are not needlessly backgrounded), output is returned directly and the
+    log file is deleted.  If it's still
     running after the poll window, it continues in the background and you
     get a PID + log path to check later with ``read_file``.
 
@@ -933,7 +936,16 @@ def run_bash(command: str, timeout: int | None = None,
             and not _confirm(f"run: {command}")):
         return "DENIED by user"
     if timeout is None:
-        timeout = _env_int("NX_BASH_POLL_SECONDS", 3)
+        # 0.184.1: cheap read-only exploration (ls/cat/grep/…) rarely needs the
+        # full 3s window but often exceeds it under load; backgrounding it just
+        # sets up a later wake. Give read-only commands a longer inline poll
+        # window (NX_BASH_READONLY_POLL_SECONDS, default 15) unless the model
+        # asked for its own timeout. Esc/caps still apply (checked in the poll
+        # loop and by MAX_EXPLICIT_TIMEOUT below).
+        if _is_readonly_exploration_bash(command):
+            timeout = _env_int("NX_BASH_READONLY_POLL_SECONDS", 15)
+        else:
+            timeout = _env_int("NX_BASH_POLL_SECONDS", 3)
         timeout = _infer_timeout_from_sleep(command, timeout)
     if timeout > 0 and MAX_EXPLICIT_TIMEOUT > 0:
         timeout = min(timeout, MAX_EXPLICIT_TIMEOUT)
@@ -1170,6 +1182,60 @@ def _mark_log_consumed(log_path: str | None) -> None:
                 continue  # still running — the exit will be the real notice
             _mark_bg_notice_seen(pid)
             return
+    except Exception:
+        pass  # a seen-marking hint must never break the tool result
+
+
+def _mark_args_log_consumed(args: dict) -> None:
+    """Any tool call whose string args mention a background job's log_path —
+    read_file of the log, but also run_bash (`cat`/`tail`/`grep` of it) or
+    search_files over it — has put that output in the transcript (0.184.1;
+    widens the 0.37.4 read_file-only rule). If the job is dead, or its log
+    already ends with the launcher's `[exit: N]` trailer (the subshell writes
+    the trailer as its LAST action, so a trailer on disk IS full output), the
+    job is marked seen so the completion scan never announces it. A
+    still-running job whose log lacks the trailer stays unmarked: its exit is
+    still news worth announcing.
+
+    Scans the same bg-pid-*.map files as _mark_log_consumed; the seen-marking
+    goes through _mark_bg_notice_seen, which holds _BG_SCAN_LOCK (same mutex
+    as the completion scan)."""
+    if not isinstance(args, dict) or not args:
+        return
+    blob = " ".join(str(v) for v in args.values()
+                    if isinstance(v, (str, int, float)))
+    if "bg-logs" not in blob and "bg-pid-" not in blob:
+        return  # cheap pre-filter: no bg-log path mentioned at all
+    try:
+        for name in os.listdir(_bg_dir()):
+            if not (name.startswith("bg-pid-") and name.endswith(".map")):
+                continue
+            pid = name[len("bg-pid-"):-len(".map")]
+            try:
+                with open(_bg_pid_map_path(pid)) as f:
+                    data = json.load(f)
+            except (OSError, json.JSONDecodeError):
+                continue
+            lp = data.get("log_path")
+            if not lp or lp not in blob:
+                continue
+            # path-equality, not substring: the mention must not be a longer
+            # path that merely contains the log path.
+            if not re.search(r"(?<![\w/\-.])" + re.escape(lp) + r"(?![\w/\-.])",
+                             blob):
+                continue
+            alive = _pid_is_alive(int(pid), data.get("pid_start_time"))
+            trailer = False
+            if alive:
+                try:
+                    with open(lp, "rb") as f:
+                        f.seek(max(0, os.fstat(f.fileno()).st_size - 64))
+                        trailer = b"[exit:" in f.read()
+                except OSError:
+                    trailer = False
+            if alive and not trailer:
+                continue  # still running, no full output yet — exit is news
+            _mark_bg_notice_seen(pid)
     except Exception:
         pass  # a seen-marking hint must never break the tool result
 

@@ -902,6 +902,18 @@ def run_tool(name: str, args: dict[str, Any]) -> str | list:
                 _mark_log_consumed(_p)
         except Exception:
             pass
+    # 0.184.1: the model can also consume a bg job's log through run_bash
+    # (`cat`/`tail`/`grep` of the log) or search_files over it — any tool call
+    # whose string args mention the log path counts. Dead job, or log already
+    # ending in its `[exit: N]` trailer → the output is in the transcript;
+    # mark the job seen so the scan never repeats it. (See also the read_file
+    # branch above for the exact-path full-read case.)
+    if name in ("run_bash", "search_files", "wait_background"):
+        try:
+            from ._bash_jobs import _mark_args_log_consumed
+            _mark_args_log_consumed(args)
+        except Exception:
+            pass
     return result
 
 

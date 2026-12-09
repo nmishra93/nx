@@ -121,10 +121,16 @@ def test_notice_slots_fully_derived():
     assert set(_pending_notice_slots()) == expected
     # the historical hand-listed members all survive the derivation
     for s in ("_PENDING_BG_COMPLETION_NOTICE", "_PENDING_SUBAGENT_NOTICE",
-              "_PENDING_MULTI_EDIT_NOTICE", "_PENDING_VERIFY_NOTICE",
-              "_PENDING_DELEGATION_NOTICE", "_PENDING_YOLO_ASYNC_NOTICE",
-              "_PENDING_BACKGROUND_NOTICE"):
+              "_PENDING_VERIFY_NOTICE"):
         assert s in _pending_notice_slots(), s
+    # UI-only nudges must NOT wake (0.184.1): each rides the next real turn;
+    # waking for it nags with guidance text, not news. They still flush via
+    # _runtime_notes.py on the next real prompt.
+    for s in ("_PENDING_MULTI_EDIT_NOTICE", "_PENDING_DELEGATION_NOTICE",
+              "_PENDING_YOLO_ASYNC_NOTICE", "_PENDING_PTC_NOTICE",
+              "_PENDING_OCC_REMINDER", "_PENDING_BACKGROUND_NOTICE"):
+        assert s in _autowake._NON_WAKE_NOTICE_SLOTS, s
+        assert s not in _pending_notice_slots(), s
     # non-notice dict keys are excluded
     assert "_BG_SCAN_DONE" not in _pending_notice_slots()
     assert "_BG_NOTICE_SEEN" not in _pending_notice_slots()

@@ -164,6 +164,56 @@ def test_read_file_of_unrelated_path_is_noop(nx_fresh):
 
 
 # ---------------------------------------------------------------------------
+# 2b. any tool whose args mention the log path consumes it (0.184.1)
+# ---------------------------------------------------------------------------
+def _mk_finished_job(m):
+    """A dead bg job whose log still exists (the state after the model read
+    the log mid-run and the job then exited)."""
+    bj = m._bash_jobs
+    pid, log_path = bj._run_bash("echo args-consume-8817")
+    bj._poll_pid(pid, 30.0)
+    return pid, log_path
+
+
+def test_run_bash_cat_of_finished_log_marks_seen(nx_fresh):
+    m = nx_fresh
+    pid, log_path = _mk_finished_job(m)
+    m.run_tool("run_bash", {"command": f"cat {log_path}"})
+    assert str(pid) in (m.st._BG_NOTICE_SEEN or set()), \
+        "cat of a finished job's log consumes its exit notice"
+    assert m._dispatch._scan_background_completions() is None
+
+
+def test_search_files_of_finished_log_marks_seen(nx_fresh):
+    m = nx_fresh
+    pid, log_path = _mk_finished_job(m)
+    m.run_tool("search_files", {"pattern": "args-consume-8817", "path": log_path})
+    assert str(pid) in (m.st._BG_NOTICE_SEEN or set())
+    assert m._dispatch._scan_background_completions() is None
+
+
+def test_run_bash_of_running_log_without_trailer_keeps_exit_news(nx_fresh):
+    m = nx_fresh
+    pid, log_path = m._bash_jobs._run_bash("sleep 2; echo late-8819")
+    m.run_tool("run_bash", {"command": f"head -1 {log_path}"})
+    assert str(pid) not in (m.st._BG_NOTICE_SEEN or set()), \
+        "head of a RUNNING job's log (no [exit: N] trailer yet) must not consume its exit"
+    m._bash_jobs._poll_pid(pid, 30.0)
+    assert m._dispatch._scan_background_completions() is not None
+
+
+def test_args_mention_of_unrelated_log_is_noop(nx_fresh):
+    m = nx_fresh
+    # An inline run_bash marks its own pid seen (0.37.4 path) — snapshot it so
+    # the assert below only checks that NO OTHER pid was marked.
+    m.run_tool("run_bash", {"command": "cat /etc/hostname"})
+    own = set(m.st._BG_NOTICE_SEEN or set())
+    m.run_tool("search_files", {"pattern": "x", "path": "/tmp"})
+    assert set(m.st._BG_NOTICE_SEEN or set()) == own, \
+        "unrelated tool args must not mark any tracked job seen"
+
+
+# ---------------------------------------------------------------------------
 # 3. wake sweep skips log-less dead jobs
 # ---------------------------------------------------------------------------
 def test_wake_sweep_skips_dead_job_without_log(nx_fresh, monkeypatch):

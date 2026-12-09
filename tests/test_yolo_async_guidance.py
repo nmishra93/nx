@@ -138,7 +138,10 @@ def test_flush_and_pending_notice_plumbing(monkeypatch):
     sa._maybe_nudge_yolo_async("implement", "0")
     staged = nx._notices.get("_PENDING_YOLO_ASYNC_NOTICE")
     assert staged
-    assert aw._any_pending_notice() is True
+    # 0.184.1: UI nudges are in _NON_WAKE_NOTICE_SLOTS — they stage and flush
+    # on the next real turn but must not satisfy _any_pending_notice()/wake.
+    assert aw._any_pending_notice() is False
+    assert "_PENDING_YOLO_ASYNC_NOTICE" in aw._NON_WAKE_NOTICE_SLOTS
     messages: list = []
     rn._flush_pending_background_notice(messages)
     assert len(messages) == 1

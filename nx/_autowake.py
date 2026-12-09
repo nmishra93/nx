@@ -446,6 +446,12 @@ _NON_WAKE_NOTICE_SLOTS: frozenset[str] = frozenset({
     # Waking for it would loop forever — it is staged exactly when a guard has
     # already concluded "do not wake", and the wake it caused would re-trip it.
     "_PENDING_WAKE_HOLD_NOTICE",
+    "_PENDING_MULTI_EDIT_NOTICE",       # consecutive-edit_file nudge
+    "_PENDING_DELEGATION_NOTICE",       # read-streak delegation nudge
+    "_PENDING_YOLO_ASYNC_NOTICE",       # YOLO async-spawn guidance
+    "_PENDING_PTC_NOTICE",              # plan/tool-choice reminder
+    "_PENDING_OCC_REMINDER",            # OCC reminder
+    "_PENDING_BACKGROUND_NOTICE",       # first-background guidance
 })
 
 

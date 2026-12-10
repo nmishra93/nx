@@ -22,7 +22,10 @@ reviewable feature branch:
                      `NX_BUILD_JOIN_TIMEOUT` (default 1800s) so one wedged
                      worker cannot hang the REPL. A package report's
                      `EXIT_STATE:` trailer is honored: BLOCKED / NEEDS_REVIEW
-                     fail the package instead of merging it as done. Parallel only
+                     fail the package instead of merging it as done — parsed
+                     from the answer's tail sequentially, read from the job's
+                     ledger result in parallel (0.186.1: the sub-agent layer
+                     strips the trailer before join() returns it). Parallel only
                      under yolo + worktrees: there the agents are joinable jobs
                      from `nx._subagent.spawn_agent_job` (announce=False — no
                      [Runtime note], the pipeline joins the handle itself),
@@ -566,6 +569,23 @@ _EXIT_STATE_RE = re.compile(r"EXIT_STATE:\s*(\w+)", re.IGNORECASE)
 _EXIT_STATE_STOP = ("BLOCKED", "NEEDS_REVIEW")
 
 
+def _apply_exit_state(run: _BuildRun, pkg: _BuildPackage, state: str) -> None:
+    """Record the agent's claimed EXIT_STATE on the package and apply the rule:
+    BLOCKED / NEEDS_REVIEW (case-insensitive) mean the agent itself said the
+    package did not land — it is failed, never merged as done (0.185.1).
+    An empty state is a no-op; an already-failed package keeps its existing
+    note (the earlier failure is the more specific one), but its state is
+    still recorded for the report."""
+    if not state:
+        return
+    pkg.exit_state = state
+    if pkg.status == "failed":
+        return
+    if state.upper() in _EXIT_STATE_STOP:
+        pkg.status = "failed"
+        pkg.note = f"agent reported {state}"
+
+
 def _collect_package(run: _BuildRun, pkg: _BuildPackage,
                      answer: str | None) -> None:
     """Land a finished package job's answer on the package and write its report
@@ -577,13 +597,7 @@ def _collect_package(run: _BuildRun, pkg: _BuildPackage,
         return
     pkg.answer = answer
     m = _EXIT_STATE_RE.search(answer[-300:])
-    if m:
-        pkg.exit_state = m.group(1)
-        if pkg.exit_state.upper() in _EXIT_STATE_STOP:
-            # The agent itself said the package did not land — 0.185.1: a report
-            # ending BLOCKED must never be handed over as a merged `done`.
-            pkg.status = "failed"
-            pkg.note = f"agent reported {pkg.exit_state}"
+    _apply_exit_state(run, pkg, m.group(1) if m else "")
     if answer.startswith("ERROR"):
         pkg.status = "failed"
         pkg.note = answer[:400]
@@ -684,6 +698,19 @@ def _run_packages(run: _BuildRun) -> None:
                                 "worktree")
                 continue
             _collect_package(run, pkg, answer)
+            # Parallel-mode EXIT_STATE (0.186.1): the sub-agent layer strips
+            # the trailer from the answer before join() returns it, so the
+            # tail scan above finds nothing here. The ledger's `exit_state`
+            # (populated for every job, announce=False included) is the
+            # source of truth in parallel mode.
+            state = job.result().get("exit_state") or ""
+            if state.upper() in _EXIT_STATE_STOP and pkg.status != "failed":
+                # The report file `_collect_package` just wrote says `pending`;
+                # rewrite it after failing the package.
+                _apply_exit_state(run, pkg, state)
+                _write_package_report(run, pkg)
+            else:
+                _apply_exit_state(run, pkg, state)
     else:
         why = "not yolo" if not run.parallel else "no worktree isolation"
         _step(run, f"phase 2: {len(pkgs)} packages sequentially ({why})")
@@ -782,12 +809,15 @@ def _retry_package(run: _BuildRun, pkg: _BuildPackage, detail: str) -> None:
         return
     _note(run, f"  {pkg.name}: merge conflict — re-running the package once "
                "with the conflict as its spec")
-    # NOTE (0.185.1): the superseded FIRST worktree is deliberately not removed
-    # here. The retry replaces `pkg.worktree`, and the new tree is cleaned after
-    # the retry's own merge, so a conflict costs exactly one leaked tree per
-    # retried package — and that tree is the only copy of the conflicted
-    # attempt, which is worth more than the disk it sits on.
+    # The superseded FIRST worktree is dropped before the retry's is created
+    # (0.186.1): the conflicted attempt's state is already preserved in the
+    # retry instruction's git output, and `remove_worktree` rename-asides a
+    # dirty tree rather than destroying it, so nothing is lost — while the old
+    # behavior leaked one tree per retried package forever.
+    superseded = pkg.worktree
     pkg.worktree = None
+    if superseded:
+        _drop_pkg_worktree(run, pkg, superseded)
     pkg.answer = ""
     pkg.status = "pending"
     conflict = (

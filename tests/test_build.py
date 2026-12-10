@@ -23,14 +23,17 @@ The contract this file pins:
 7. PACKAGE LIFECYCLE (0.185.1) — a package's worktree is removed once its merge
    landed (nothing else reaps `nx-wt-build-*`), the happy-path join is bounded by
    `NX_BUILD_JOIN_TIMEOUT`, and an `EXIT_STATE: BLOCKED|NEEDS_REVIEW` trailer
-   fails the package instead of merging it as done.
+   fails the package instead of merging it as done — sequentially from the
+   answer's tail, in parallel from `job.result()["exit_state"]` (0.186.1: the
+   layer strips the trailer before join() returns it), and a conflict retry
+   drops the superseded worktree instead of leaking it.
 
 SEAM RULE (0.185.0): parallel-path tests (yolo + worktrees) patch
 `nx._subagent.spawn_agent_job` (the `_solo_job` helper); sequential-path tests
 patch `nx._subagent._run_sync_agent_body` (the `_stub_agents` helper) because
 sequential phases now run the agent loop foreground on the calling thread.
-`_FakeJob` must mirror the real `AgentJob` protocol (`is_done()` + `join()`;
-the real `done` is an Event attribute, not a method).
+`_FakeJob` must mirror the real `AgentJob` protocol (`is_done()` + `join()` +
+`result()`; the real `done` is an Event attribute, not a method).
 """
 import json
 import os
@@ -122,7 +125,13 @@ Add one.
 def _stub_agents(monkeypatch, calls, spec=SPEC, on_package=None):
     """Fake the sub-agent layer: the spec agent writes SPEC.md (where the
     instruction names it) and package agents edit their package's first file in
-    the tree they were given. `calls` records every (kind, kwargs)."""
+    the tree they were given. `calls` records every (kind, kwargs).
+
+    Package answers end with the `EXIT_STATE: DONE` trailer the package prompt
+    MANDATES (0.186.1): in parallel mode the REAL worker thread finalizes the
+    ledger record, and `_extract_exit_state` marks a trailer-less implement-tier
+    answer NEEDS_REVIEW heuristically — a stub without the trailer would model
+    an agent that broke its own contract, and /build now (correctly) fails it."""
 
     def fake(instruction, max_turns, tier="read", scope=None, worktree=None,
              job_id=None, **_):
@@ -143,11 +152,11 @@ def _stub_agents(monkeypatch, calls, spec=SPEC, on_package=None):
                                       "instruction": instruction}))
             if on_package is not None:
                 on_package(instruction, tree, calls)
-                return "done"
+                return "done\nEXIT_STATE: DONE\n"
             target = os.path.join(tree, "nx", "mod.py")
             with open(target, "a", encoding="utf-8") as f:
                 f.write("# package edit\n")
-            return "implemented"
+            return "implemented\nEXIT_STATE: DONE\n"
         calls.append(("other", {"instruction": instruction, "worktree": worktree}))
         return "done"
 
@@ -166,10 +175,12 @@ class _FakeJob:
     handle was waited on at all, and `finished=False` models a package that
     outlives the abort wait."""
 
-    def __init__(self, job_id="job", answer="done", finished=True):
+    def __init__(self, job_id="job", answer="done", finished=True,
+                 exit_state=""):
         self.job_id = job_id
         self._answer = answer
         self.finished = finished
+        self.exit_state = exit_state
         self.join_timeouts = []
         self.joined = False
 
@@ -183,6 +194,11 @@ class _FakeJob:
             self.finished = True
             return self._answer
         return None
+
+    def result(self):
+        # The real handle snapshots the whole ledger record; /build's join
+        # only reads exit_state, so that is all the stand-in carries.
+        return {"exit_state": self.exit_state}
 
 
 def _solo_job(monkeypatch, text):
@@ -525,6 +541,7 @@ def test_merge_package_keeps_a_worktree_it_did_not_land(tmp_path, monkeypatch):
 def test_merge_conflict_retries_once_then_stops(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     home = _sandbox(tmp_path, repo, monkeypatch)
+    removed = _spy_worktree_removals(monkeypatch)
     wt = str(home / "wt")
     _git_ok(repo, "worktree", "add", "--detach", wt, "HEAD")
     # both sides change the same line → a real merge conflict
@@ -548,6 +565,10 @@ def test_merge_conflict_retries_once_then_stops(tmp_path, monkeypatch):
     assert len(seen) == 1 and "conflicted" in seen[0]
     # the retry's agent left nothing → the package is failed, the branch unsullied
     assert pkg.status == "failed"
+    # 0.186.1: the superseded FIRST worktree is dropped before the retry's is
+    # created (remove_worktree rename-asides anything dirty, so nothing is
+    # lost) — the conflict retry no longer leaks one tree per retried package.
+    assert removed == [wt]
     assert _git(repo, "status", "--porcelain")[1] == ""
     assert _git(repo, "rev-parse", "--verify", "MERGE_HEAD")[0] != 0
 
@@ -799,6 +820,40 @@ def test_run_packages_bounds_the_happy_path_join(tmp_path, monkeypatch):
     assert wedged.join_timeouts and all(t is not None for t in wedged.join_timeouts)
     # the wedged package did not eat the run: the next answer is still collected
     assert l.answer == "implemented"
+
+
+def test_run_packages_honors_exit_state_from_the_job_result(tmp_path, monkeypatch):
+    """0.186.1: in parallel mode the sub-agent layer strips the `EXIT_STATE:`
+    trailer from the answer before join() returns it, so the answer-tail scan
+    in `_collect_package` cannot see it — the ledger's `exit_state` (surfaced
+    via `job.result()`) is the parallel-mode source of truth. BLOCKED fails
+    the package with a note that names it; DONE leaves it untouched."""
+    repo = _repo(tmp_path)
+    _sandbox(tmp_path, repo, monkeypatch)
+    monkeypatch.setattr(B, "_merge_packages", lambda run_: None)
+
+    blocked = _FakeJob("blocked", answer="could not land it", exit_state="BLOCKED")
+    done = _FakeJob("done", answer="implemented", exit_state="DONE")
+    handles = [blocked, done]
+
+    def fake_start(run_, pkg):
+        return handles.pop(0)
+
+    monkeypatch.setattr(B, "_start_package_job", fake_start)
+    run = B._BuildRun(str(repo), "issue", False, True, True)
+    run.run_dir = str(tmp_path / "run")
+    run.packages = [_pkg("blocked"), _pkg("done")]
+    B._run_packages(run)
+
+    b, d = run.packages
+    assert b.status == "failed" and b.note == "agent reported BLOCKED"
+    assert b.exit_state == "BLOCKED"
+    assert d.status == "pending" and d.note == "" and d.exit_state == "DONE"
+    # the failure must be reflected in the report file, not just the object
+    report = open(os.path.join(run.run_dir, "packages", "blocked.md"),
+                  encoding="utf-8").read()
+    assert "- status: failed" in report
+    assert "- exit_state: BLOCKED" in report
 
 
 def test_join_package_threads_is_bounded_and_collects_finishers(

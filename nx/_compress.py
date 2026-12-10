@@ -631,7 +631,14 @@ def compress(
     # keep counts MESSAGES; injected runtime notes are not turns (0.40)
     keep = _keep_past_notes(fold_body, keep)
     if len(fold_body) <= keep:
-        return None  # nothing to compress (reused summary at body[0] doesn't count)
+        # Nothing left to fold (reused summary at body[0] doesn't count). Silent
+        # for auto/async folds (a no-op there is routine); manual folds surface
+        # it so the command never appears to do nothing.
+        if not auto:
+            from ._subagent import _subagent_quiet
+            if not _subagent_quiet():
+                print(f"{DIM}  nothing to compress (keep-last-{keep} would keep all){RESET}")
+        return None
 
     head, tail = fold_body[:-keep], fold_body[-keep:]
     summarized_n = len(head)

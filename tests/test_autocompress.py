@@ -123,6 +123,9 @@ class _FakeSource:
     def resolve_context_window(self, model=None, force=False):
         return self._context_window
 
+    def extra_request_kwargs(self, model=None):
+        return {}
+
 
 @pytest.fixture
 def fake_net(monkeypatch):
@@ -208,6 +211,33 @@ def test_compress_auto_keeps_a_third(fake_net):
                   {"role": "assistant", "content": "hello"}]
     result = m.compress(msgs_small, auto=True)
     assert result is None, f"too-small conversation should return None, got {result}"
+
+
+def test_manual_compress_folds_below_token_floor(monkeypatch):
+    # Regression (0.184.x): manual /compress / /compact / Ctrl+S called
+    # compress(auto=True). With a known context window, auto's keep grows to
+    # window//4 TOKENS (_keep_target_tokens), which exceeds the whole body for
+    # any session under a quarter of the window — exactly when a user reaches
+    # for /compress by hand — so compress() bailed at `fold_body <= keep` and
+    # the command silently folded NOTHING. Manual must keep only COMPRESS_KEEP
+    # verbatim and fold the rest, regardless of the token floor.
+    client = _FakeClient()
+    monkeypatch.setattr(m, "client", client)
+    monkeypatch.setattr(m, "MODEL", "test-model")
+    # A 100k-token window → auto keep target = 25k tokens. A small transcript
+    # sits far under that, so auto would keep everything (fold nothing).
+    monkeypatch.setattr(m, "ACTIVE", _FakeSource(100000))
+    msgs_auto = [{"role": "system", "content": m.SYSTEM}] + _body_turns(20)
+    assert m.compress(msgs_auto, auto=True) is None, \
+        "precondition: auto keep (token floor) should cover this small body"
+
+    # Manual (no auto): folds down to COMPRESS_KEEP even though auto would bail.
+    msgs_manual = [{"role": "system", "content": m.SYSTEM}] + _body_turns(20)
+    result = m.compress(msgs_manual)
+    assert result is not None, "manual /compress must fold a mid-size transcript"
+    kept_n, summarized_n, _ = result
+    assert kept_n == m.COMPRESS_KEEP, f"manual keeps COMPRESS_KEEP, got {kept_n}"
+    assert summarized_n > 0
 
 
 # ---------------------------------------------------------------------------

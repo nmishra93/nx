@@ -20,6 +20,10 @@ The contract this file pins:
    on the feature branch; a conflict re-runs the package exactly ONCE.
 6. CRITIQUE LADDER — one-file findings are fixed inline, structural findings go
    to exactly one sub-agent, and there is at most ONE re-critique.
+7. PACKAGE LIFECYCLE (0.185.1) — a package's worktree is removed once its merge
+   landed (nothing else reaps `nx-wt-build-*`), the happy-path join is bounded by
+   `NX_BUILD_JOIN_TIMEOUT`, and an `EXIT_STATE: BLOCKED|NEEDS_REVIEW` trailer
+   fails the package instead of merging it as done.
 
 SEAM RULE (0.185.0): parallel-path tests (yolo + worktrees) patch
 `nx._subagent.spawn_agent_job` (the `_solo_job` helper); sequential-path tests
@@ -199,6 +203,23 @@ def _solo_job(monkeypatch, text):
 
     monkeypatch.setattr("nx._subagent.spawn_agent_job", fake)
     return seen
+
+
+def _spy_worktree_removals(monkeypatch):
+    """Watch `nx._worktree.remove_worktree` (which `/build` imports LAZILY inside
+    the merge, so patching the module attribute is what the call actually sees)
+    while still letting it do the removal. Returns the list of removed paths."""
+    import nx._worktree as W
+
+    real = W.remove_worktree
+    removed = []
+
+    def spy(path):
+        removed.append(path)
+        real(path)
+
+    monkeypatch.setattr(W, "remove_worktree", spy)
+    return removed
 
 
 def _no_side_model(monkeypatch):
@@ -404,8 +425,10 @@ def test_sequential_package_agents_run_foreground(tmp_path, monkeypatch, capsys)
 
 
 def test_parallel_packages_land_in_their_own_worktrees(tmp_path, monkeypatch):
-    """Yolo + worktree isolation: each package agent gets its own checkout, and
-    the orchestrator merges its branch back onto the feature branch."""
+    """Yolo + worktree isolation: each package agent gets its own checkout, the
+    orchestrator merges its branch back onto the feature branch, and THEN removes
+    the checkout (0.185.1 — `sweep_stale_worktrees` only reaps `nx-wt-agent-*`,
+    so a build tree nobody cleaned would leak forever)."""
     repo = _repo(tmp_path)
     (repo / "README.md").write_text("base\n")
     _git_ok(repo, "add", "-A")
@@ -415,14 +438,22 @@ def test_parallel_packages_land_in_their_own_worktrees(tmp_path, monkeypatch):
     _no_side_model(monkeypatch)
     _confirm(monkeypatch, True)
     calls = _stub_agents(monkeypatch, [])
+    removed = _spy_worktree_removals(monkeypatch)
     B.run_build("add a helper")
 
     trees = [c[1].get("worktree") for c in calls if c[0] == "package"]
     assert all(trees) and len(set(trees)) == 2
-    for t in trees:
-        assert os.path.isdir(t)
     assert _git(repo, "status", "--porcelain")[1] == ""
     assert "package edit" in _git_ok(repo, "show", "HEAD:nx/mod.py")
+    # every package's tree was removed after its merge landed
+    assert sorted(removed) == sorted(trees), (removed, trees)
+    for t in trees:
+        assert not os.path.isdir(t), t
+        # … and the removal went through the dirty-safe path, so nothing that
+        # could not be removed was destroyed: no `<tree>-dirty` rename-aside.
+        assert not os.path.isdir(t + "-dirty")
+    # the repo's worktree registry has no build trees left registered
+    assert "nx-wt-build" not in _git_ok(repo, "worktree", "list")
 
 
 # --- merge orchestration -----------------------------------------------------
@@ -454,6 +485,7 @@ def test_merge_package_lands_a_dirty_worktree(tmp_path, monkeypatch):
 def test_merge_package_merges_worktree_commits(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     home = _sandbox(tmp_path, repo, monkeypatch)
+    removed = _spy_worktree_removals(monkeypatch)
     wt = str(home / "wt")
     _git_ok(repo, "worktree", "add", "--detach", wt, "HEAD")
     with open(os.path.join(wt, "nx", "mod.py"), "a", encoding="utf-8") as f:
@@ -467,6 +499,27 @@ def test_merge_package_merges_worktree_commits(tmp_path, monkeypatch):
     B._merge_package(run, pkg)
     assert pkg.status == "done"
     assert "# committed work" in _git_ok(repo, "show", "HEAD:nx/mod.py")
+    # 0.185.1: a landed package's tree is removed — nothing else reaps it
+    assert removed == [wt]
+    assert not os.path.isdir(wt)
+
+
+def test_merge_package_keeps_a_worktree_it_did_not_land(tmp_path, monkeypatch):
+    """Cleanup happens where a merge attempt CONCLUDED. A tree whose agent left
+    nothing is a failure the user may still want to read, so it is left alone."""
+    repo = _repo(tmp_path)
+    home = _sandbox(tmp_path, repo, monkeypatch)
+    removed = _spy_worktree_removals(monkeypatch)
+    wt = str(home / "wt")
+    _git_ok(repo, "worktree", "add", "--detach", wt, "HEAD")
+    run = B._BuildRun(str(repo), "issue", False, False, True)
+    run.start_branch = "main"
+    pkg = _pkg(wt=wt, base=_git_ok(wt, "rev-parse", "HEAD"))
+    run.packages = [pkg]
+    B._merge_package(run, pkg)
+    assert pkg.status == "failed" and "no changes" in pkg.note
+    assert removed == []
+    assert os.path.isdir(wt)
 
 
 def test_merge_conflict_retries_once_then_stops(tmp_path, monkeypatch):
@@ -712,6 +765,41 @@ def test_run_packages_fans_out_jobs_only_when_parallel(tmp_path, monkeypatch):
     assert all(p.answer == "done" for p in par.packages)
 
 
+def test_run_packages_bounds_the_happy_path_join(tmp_path, monkeypatch):
+    """0.185.1: the happy-path join was `job.join()` with no timeout, so one
+    wedged worker hung the REPL forever. Each package now gets
+    `NX_BUILD_JOIN_TIMEOUT` seconds of its own; past the deadline it is failed
+    with a note that names the timeout and says where its work is, the answer is
+    left uncollected, and the NEXT package is still read. `NX_BUILD_JOIN_TIMEOUT=0`
+    makes the deadline already-passed, so the test costs no wall time."""
+    repo = _repo(tmp_path)
+    _sandbox(tmp_path, repo, monkeypatch)
+    monkeypatch.setenv("NX_BUILD_JOIN_TIMEOUT", "0")
+    monkeypatch.setattr(B, "_merge_packages", lambda run_: None)
+
+    wedged = _FakeJob("wedged", finished=False)
+    late = _FakeJob("late", answer="implemented", finished=True)
+    handles = [wedged, late]
+
+    def fake_start(run_, pkg):
+        return handles.pop(0)
+
+    monkeypatch.setattr(B, "_start_package_job", fake_start)
+    run = B._BuildRun(str(repo), "issue", False, True, True)
+    run.run_dir = str(tmp_path / "run")
+    run.packages = [_pkg("wedged"), _pkg("late")]
+    B._run_packages(run)
+
+    w, l = run.packages
+    assert w.status == "failed"
+    assert "NX_BUILD_JOIN_TIMEOUT" in w.note and "worktree" in w.note
+    assert w.answer == ""  # uncollected, exactly the `answer is None` shape
+    # bounded, never unbounded — and the wedged one got a real wait attempt
+    assert wedged.join_timeouts and all(t is not None for t in wedged.join_timeouts)
+    # the wedged package did not eat the run: the next answer is still collected
+    assert l.answer == "implemented"
+
+
 def test_join_package_threads_is_bounded_and_collects_finishers(
         tmp_path, monkeypatch):
     """The abort path: each handle gets a BOUNDED join, a job that outlived the
@@ -763,6 +851,84 @@ def test_parse_spec_degrades_to_one_package():
     pkgs = B._parse_spec(run)
     assert len(pkgs) == 1
     assert pkgs[0].paths == ["nx/mod.py", "tests/test_mod.py"]
+
+
+# --- EXIT_STATE in the package report (0.185.1) ------------------------------
+
+def _answer(trailer):
+    return ("files changed: nx/mod.py\nverify: ok\n"
+            + (f"EXIT_STATE: {trailer}\n" if trailer else ""))
+
+
+def test_collect_package_honors_the_exit_state_trailer():
+    run = B._BuildRun("/nonexistent", "issue", False, False, False)
+    run.run_dir = "/nonexistent/run"  # report writes are best-effort
+
+    blocked = _pkg("a")
+    B._collect_package(run, blocked, _answer("BLOCKED"))
+    assert blocked.status == "failed" and blocked.note == "agent reported BLOCKED"
+    assert blocked.exit_state == "BLOCKED"
+
+    review = _pkg("b")
+    B._collect_package(run, review, _answer("needs_review"))  # case-insensitive
+    assert review.status == "failed" and review.note == "agent reported needs_review"
+
+    # DONE / DONE_WITH_DEVIATIONS / an unknown future state / no trailer: the
+    # behavior is unchanged, but the state is still recorded for the report.
+    for trailer, want in (("DONE", "DONE"),
+                          ("DONE_WITH_DEVIATIONS", "DONE_WITH_DEVIATIONS"),
+                          ("SOMETHING_NEW", "SOMETHING_NEW"),
+                          ("", "")):
+        p = _pkg("c")
+        B._collect_package(run, p, _answer(trailer))
+        assert p.status == "pending", trailer
+        assert p.note == "" and p.exit_state == want, trailer
+
+
+def test_exit_state_blocked_fails_the_sequential_package(tmp_path, monkeypatch,
+                                                         capsys):
+    """The bug this pins: the package system prompt MANDATES an `EXIT_STATE:`
+    trailer, but /build never read it — a package whose agent said BLOCKED
+    merged as `done`. Sequential seam (0.185.0): the foreground call returns the
+    agent's raw answer, trailer included."""
+    repo = _repo(tmp_path)
+    (repo / "README.md").write_text("base\n")
+    _git_ok(repo, "add", "-A")
+    _git_ok(repo, "commit", "-qm", "readme")
+    _sandbox(tmp_path, repo, monkeypatch)
+    _no_side_model(monkeypatch)
+    _confirm(monkeypatch, True)
+
+    def fake(instruction, max_turns, tier="read", scope=None, worktree=None,
+             job_id=None, **_):
+        low = instruction.lower()
+        tree = worktree or str(st.PROJECT_ROOT)
+        if "spec writer" in low or "spec file" in low:
+            import re
+            m = re.search(r"(\S*SPEC\.md)", instruction)
+            if m:
+                os.makedirs(os.path.dirname(m.group(1)), exist_ok=True)
+                with open(m.group(1), "w", encoding="utf-8") as f:
+                    f.write(SPEC)
+            return "wrote the spec"
+        if "work package" in low:
+            with open(os.path.join(tree, "nx", "mod.py"), "a",
+                      encoding="utf-8") as f:
+                f.write("# package edit\n")
+            # alpha refuses, beta finishes normally (no trailer at all).
+            return _answer("BLOCKED") if "alpha" in instruction else "implemented"
+        return "done"
+
+    monkeypatch.setattr("nx._subagent._run_sync_agent_body", fake)
+    out = B.run_build("add a helper")
+    assert "1/2 done" in out, out
+    assert "agent reported BLOCKED" in out
+    reports = {}
+    for r, _, fs in os.walk(os.path.join(str(repo), ".nx", "build")):
+        for f in fs:
+            if f.endswith(".md") and f != "SPEC.md":
+                reports[f] = open(os.path.join(r, f)).read()
+    assert "- exit_state: (none reported)" in reports["beta-doc.md"]
 
 
 # --- abort safety ------------------------------------------------------------

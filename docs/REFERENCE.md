@@ -304,6 +304,7 @@ so an explicit `nx gc` always evaluates every rule. Exit codes: 0 = done,
 | `NX_BUILD_WORKTREE` | give each `/build` package agent its own git worktree (default `1`; `0` runs them all in the shared tree — sequential only). Isolation is what makes parallel writers safe; without it the pipeline serializes instead of racing |
 | `NX_BUILD_PACKAGE_TURNS` | tool-turn budget per `/build` package agent and per conflict retry (default `80`) |
 | `NX_BUILD_FIX_TURNS` | tool-turn budget for the phase-4 follow-up agent that fixes ONE structural critique finding (default `60`) |
+| `NX_BUILD_JOIN_TIMEOUT` | seconds each `/build` package's happy-path join may block in parallel mode (default `1800`, per package). Past the deadline the package is reported `failed` with a note naming the timeout, its work stays in its own worktree, and the NEXT package's answer is still read (0.185.1: the join was unbounded — one wedged worker hung the REPL forever). The Ctrl-C abort path has its own shorter wait (20s per job) and is unaffected |
 | `NX_OVERFLOW_TTL_DAYS` | purge spill files older than N days (default 7, like bg-logs) |
 | `NX_OVERFLOW_ECHO_CHARS` | max chars of head/tail content echoed back alongside the spill path (default 2000; `0` = path note only) |
 | `NX_HOME` / `NX_SESSIONS_DIR` | where the session store (`sessions.sqlite` and, until imported, the legacy per-session JSON files) lives |

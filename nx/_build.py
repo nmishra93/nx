@@ -15,7 +15,14 @@ reviewable feature branch:
                      yolo mode, so parallel writers cannot trample each other);
                      the orchestrator commits each package's work into the
                      feature branch (a merge conflict re-runs that package ONCE
-                     with the conflict as its spec, then stops). Parallel only
+                     with the conflict as its spec, then stops), then REMOVES
+                     that package's worktree (0.185.1: `sweep_stale_worktrees`
+                     only reaps `nx-wt-agent-*`, so a build tree nobody cleaned
+                     leaked forever), and every happy-path join is bounded by
+                     `NX_BUILD_JOIN_TIMEOUT` (default 1800s) so one wedged
+                     worker cannot hang the REPL. A package report's
+                     `EXIT_STATE:` trailer is honored: BLOCKED / NEEDS_REVIEW
+                     fail the package instead of merging it as done. Parallel only
                      under yolo + worktrees: there the agents are joinable jobs
                      from `nx._subagent.spawn_agent_job` (announce=False — no
                      [Runtime note], the pipeline joins the handle itself),
@@ -198,7 +205,7 @@ class _BuildPackage:
     orchestrator did with it (merged / retried / failed)."""
 
     __slots__ = ("name", "paths", "verify", "job_id", "worktree", "base_head",
-                 "answer", "status", "note", "retries")
+                 "answer", "status", "note", "retries", "exit_state")
 
     def __init__(self, name: str, paths: list[str], verify: str) -> None:
         self.name = name
@@ -211,6 +218,10 @@ class _BuildPackage:
         self.status = "pending"
         self.note = ""
         self.retries = 0
+        # The `EXIT_STATE:` trailer the package agent ended its report with (""
+        # when it printed none). Kept whatever it says — even DONE — so the
+        # package report can name the state the agent claimed.
+        self.exit_state = ""
 
 
 class _BuildRun:
@@ -543,6 +554,17 @@ def _start_package_job(run: _BuildRun, pkg: _BuildPackage):
                         system_prompt=_phase_prompt("BUILD_PACKAGE_SYSTEM"))
 
 
+# The trailer BUILD_PACKAGE_SYSTEM mandates (nx/_prompts.py): the last thing a
+# package agent writes is `EXIT_STATE: <STATE>`. Only the answer's tail is
+# scanned — the mandate is about the trailer, and a body that merely quotes the
+# word must not decide anything.
+_EXIT_STATE_RE = re.compile(r"EXIT_STATE:\s*(\w+)", re.IGNORECASE)
+# The states that mean "do not call this package done". Everything else (DONE,
+# DONE_WITH_DEVIATIONS, a state a later prompt version adds) is left alone: the
+# parser is forward-compatible by construction.
+_EXIT_STATE_STOP = ("BLOCKED", "NEEDS_REVIEW")
+
+
 def _collect_package(run: _BuildRun, pkg: _BuildPackage,
                      answer: str | None) -> None:
     """Land a finished package job's answer on the package and write its report
@@ -553,6 +575,14 @@ def _collect_package(run: _BuildRun, pkg: _BuildPackage,
     if answer is None:
         return
     pkg.answer = answer
+    m = _EXIT_STATE_RE.search(answer[-300:])
+    if m:
+        pkg.exit_state = m.group(1)
+        if pkg.exit_state.upper() in _EXIT_STATE_STOP:
+            # The agent itself said the package did not land — 0.185.1: a report
+            # ending BLOCKED must never be handed over as a merged `done`.
+            pkg.status = "failed"
+            pkg.note = f"agent reported {pkg.exit_state}"
     if answer.startswith("ERROR"):
         pkg.status = "failed"
         pkg.note = answer[:400]
@@ -565,6 +595,7 @@ def _write_package_report(run: _BuildRun, pkg: _BuildPackage) -> None:
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, f"{pkg.name}.md"), "w", encoding="utf-8") as f:
             f.write(f"# Package {pkg.name}\n\n- status: {pkg.status}\n"
+                    f"- exit_state: {pkg.exit_state or '(none reported)'}\n"
                     f"- worktree: {pkg.worktree or '(shared tree)'}\n\n"
                     f"## Answer\n\n{pkg.answer.strip()}\n")
     except OSError:
@@ -622,10 +653,36 @@ def _run_packages(run: _BuildRun) -> None:
                 pkg.status = "failed"
                 pkg.note = f"{type(e).__name__}: {e}"
         # Read the handles in start order, blocking until each job's answer is
-        # final (announce=False means this join is the ONLY consumer of it).
-        # `_join_package_threads` is the bounded variant, for the abort path.
+        # final (announce=False means this join is the ONLY consumer of it) —
+        # but BOUNDED (0.185.1): the old bare `job.join()` handed the REPL to a
+        # wedged worker forever. Each package gets NX_BUILD_JOIN_TIMEOUT seconds
+        # of its own; past that it is failed with its work left in its worktree
+        # (the same shape as a `None` answer) and the NEXT package is still read.
+        # `_join_package_threads` is the short-bounded variant, for the abort
+        # path.
+        join_timeout = _env_int("NX_BUILD_JOIN_TIMEOUT", 1800)
         for pkg, job in run.jobs:
-            _collect_package(run, pkg, job.join())
+            deadline = time.time() + join_timeout
+            answer = None
+            while True:
+                answer = job.join(timeout=min(5.0, max(0.0,
+                                                      deadline - time.time())))
+                if answer is not None or job.is_done():
+                    break
+                if time.time() >= deadline:
+                    break
+            if answer is None:
+                # Done but no answer (the record was evicted before the join), or
+                # past the deadline. The first is `_collect_package(…, None)`
+                # semantics — untouched, its work in its own worktree; the second
+                # is additionally a failure the report must name.
+                if not job.is_done():
+                    pkg.status = "failed"
+                    pkg.note = (f"package exceeded NX_BUILD_JOIN_TIMEOUT "
+                                f"({join_timeout}s) — its work stays in its "
+                                "worktree")
+                continue
+            _collect_package(run, pkg, answer)
     else:
         why = "not yolo" if not run.parallel else "no worktree isolation"
         _step(run, f"phase 2: {len(pkgs)} packages sequentially ({why})")
@@ -693,6 +750,22 @@ def _merge_package(run: _BuildRun, pkg: _BuildPackage) -> None:
             return
     pkg.status = "done"
     _step(run, f"  {pkg.name}: merged ({', '.join(pkg.paths) or 'unscoped'})")
+    if wt:
+        _drop_pkg_worktree(run, pkg, wt)
+
+
+def _drop_pkg_worktree(run: _BuildRun, pkg: _BuildPackage, wt: str) -> None:
+    """Remove one package's worktree once its merge landed.
+
+    Nothing else ever will: `sweep_stale_worktrees` only reaps names starting
+    `nx-wt-agent-`, so a build tree left behind leaked forever (0.185.1).
+    Safe here: the merge committed the tree's work and merged it into the
+    feature branch BEFORE this runs, and `remove_worktree` never destroys a
+    dirty tree — it renames it aside to `<path>-dirty`, so anything that
+    somehow did not land stays recoverable instead of deleted."""
+    from ._worktree import remove_worktree
+    remove_worktree(wt)
+    _step(run, f"  {pkg.name}: worktree removed ({wt})")
 
 
 def _retry_package(run: _BuildRun, pkg: _BuildPackage, detail: str) -> None:
@@ -708,6 +781,11 @@ def _retry_package(run: _BuildRun, pkg: _BuildPackage, detail: str) -> None:
         return
     _note(run, f"  {pkg.name}: merge conflict — re-running the package once "
                "with the conflict as its spec")
+    # NOTE (0.185.1): the superseded FIRST worktree is deliberately not removed
+    # here. The retry replaces `pkg.worktree`, and the new tree is cleaned after
+    # the retry's own merge, so a conflict costs exactly one leaked tree per
+    # retried package — and that tree is the only copy of the conflicted
+    # attempt, which is worth more than the disk it sits on.
     pkg.worktree = None
     pkg.answer = ""
     pkg.status = "pending"

@@ -65,6 +65,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 from . import _state as st
@@ -1030,6 +1031,9 @@ def _structural_fix(run: _BuildRun, finding: str) -> bool:
     if isinstance(answer, str) and answer.startswith("ERROR"):
         _note(run, f"  fix agent refused: {answer[:200]}")
         return False
+    if not _dirty(run.repo):
+        _note(run, "  fix agent landed no changes")
+        return False
     _commit_feature(run, f"build {run.run_id}: critique fix (agent)")
     return True
 
@@ -1037,8 +1041,32 @@ def _structural_fix(run: _BuildRun, finding: str) -> bool:
 def _inline_fix(run: _BuildRun, finding: str) -> bool:
     """A one-file mechanical finding, fixed by the main model in one tools-free
     call. No new tool schema, no file-scoped sub-agent, and no extra gate: the
-    user already approved implementation at the spec gate."""
-    obj = _ask_main_model(run, finding)
+    user already approved implementation at the spec gate.
+
+    0.186.0 guard rails: the file is read BEFORE the model call and its
+    contents travel with the payload (better fix, and a freshness baseline);
+    the on-disk file must still match that baseline at write time; a model
+    answer that shrinks a non-empty file by more than 40% is refused (the
+    truncation failure mode); .py answers must still byte-compile or the write
+    is reverted."""
+    path_guess = ""
+    for m in _FILE_RE.findall(finding):
+        path_guess = m.split(":")[0]
+        break
+    target = (os.path.realpath(os.path.join(run.repo, path_guess))
+              if path_guess else "")
+    before = ""
+    if path_guess and target.startswith(run.repo + os.sep) \
+            and os.path.exists(target):
+        try:
+            with open(target, encoding="utf-8") as f:
+                before = f.read()
+        except OSError:
+            before = ""
+    if len(before) > 20000:
+        _note(run, "  inline fix refused: file too large for an inline fix")
+        return False
+    obj = _ask_main_model(run, finding, before)
     if obj is None:
         return False
     path = obj.get("path")
@@ -1055,9 +1083,17 @@ def _inline_fix(run: _BuildRun, finding: str) -> bool:
         return False
     try:
         with open(target, encoding="utf-8") as f:
-            before = f.read()
+            current = f.read()
     except OSError:
-        before = ""
+        current = ""
+    if current != before:
+        _note(run, f"  inline fix refused: {path} changed on disk since it "
+                   f"was read for the fix")
+        return False
+    if before and len(body) < 0.6 * len(before):
+        _note(run, "  inline fix refused: the model's content shrank the file "
+                   "by more than 40% — leaving it to the report")
+        return False
     if before == body:
         _note(run, f"  inline fix: {path} already matches — nothing to change")
         return True
@@ -1067,12 +1103,26 @@ def _inline_fix(run: _BuildRun, finding: str) -> bool:
     except OSError as e:
         _note(run, f"  inline fix failed to write {path}: {e}")
         return False
+    if target.endswith(".py"):
+        try:
+            rc = subprocess.run([sys.executable, "-m", "py_compile", target],
+                                capture_output=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            rc = None
+        if rc is None or rc.returncode != 0:
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(before)
+            detail = ("timeout" if rc is None
+                      else (rc.stderr or b"").decode("utf-8", "replace")[:200])
+            _note(run, f"  inline fix reverted: {path} did not compile "
+                       f"({detail.strip()})")
+            return False
     _commit_feature(run, f"build {run.run_id}: critique fix (inline)")
     _note(run, f"  inline fix applied to {path}")
     return True
 
 
-def _ask_main_model(run: _BuildRun, finding: str) -> dict | None:
+def _ask_main_model(run: _BuildRun, finding: str, before: str = "") -> dict | None:
     """One no-tools side call to the session's active model, returning the full
     new content of the single file the finding names. Mirrors the shape of
     `_risk`'s classifier call: never the turn loop, never the user. The call
@@ -1086,7 +1136,8 @@ def _ask_main_model(run: _BuildRun, finding: str) -> dict | None:
     from ._sidecall import side_call_json
     obj, _raw = side_call_json(
         BUILD_FIX_SYSTEM,
-        f"FINDING:\n{finding}\n\nSPEC CONTEXT:\n{run.spec[:2000]}",
+        (f"FINDING:\n{finding}\n\nSPEC CONTEXT:\n{run.spec[:2000]}\n\n"
+         f"FILE (current contents):\n{before}"),
         timeout=120, purpose="build_fix", loose_json=True)
     if obj is None:
         _note(run, "  inline fix: the model call failed or did not answer JSON")
@@ -1209,6 +1260,13 @@ def run_build(issue: str, state=None) -> str:
                      and _env_int("NX_BUILD_WORKTREE", 1) > 0)
     run = _BuildRun(repo, issue, _env_int("NX_BUILD_VERBOSE", 0) > 0,
                     parallel, use_worktrees)
+    # 0.186.0: cap the stored issue — it is embedded verbatim in every phase
+    # instruction (spec, packages, retries, fixes), so a pasted log must not
+    # blow every payload up. The cap applies before any instruction is built.
+    if len(issue.strip()) > 4000:
+        run.issue = issue.strip()[:4000]
+        _note(run, f"issue truncated to 4000 characters "
+                   f"(the full text was {len(issue.strip())})")
     _mark_active(run)
     run.owns_active = True
     print(f"{DIM}  build {run.run_id}: branch {run.branch}, "

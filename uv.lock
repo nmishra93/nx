@@ -464,7 +464,7 @@ wheels = [
 
 [[package]]
 name = "nx"
-version = "0.185.1"
+version = "0.186.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

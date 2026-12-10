@@ -592,12 +592,13 @@ def test_ladder_simple_finding_is_inline_structural_is_an_agent(
                   "these modules is wrong — redesign it")
 
     monkeypatch.setattr(B, "_ask_main_model",
-                        lambda run_, finding: {"path": "nx/mod.py",
-                                               "content": "x = 2\n"})
+                        lambda run_, finding, before="": {"path": "nx/mod.py",
+                                                          "content": "x = 2\n"})
     agent_calls = []
     monkeypatch.setattr(B, "_run_agent",
                         lambda run_, instruction, **kw:
-                        agent_calls.append(kw.get("scope")))
+                        agent_calls.append(kw.get("scope"))
+                        or (repo / "nx" / "other.py").write_text("# fixed\n"))
     monkeypatch.setattr(B, "_phase_critique", lambda run_: [])
     remaining = B._phase_fix(run, [simple, structural])
     assert remaining == []
@@ -605,7 +606,7 @@ def test_ladder_simple_finding_is_inline_structural_is_an_agent(
     assert agent_calls == [["nx/mod.py", "nx/other.py"]]
     # both fixes were committed on the branch
     assert _git(repo, "status", "--porcelain")[1] == ""
-    assert _git(repo, "log", "--oneline", "-1")[1].endswith("critique fix (inline)")
+    assert _git(repo, "log", "--oneline", "-2")[1].count("critique fix") == 2
 
 
 def test_inline_fix_refuses_a_path_outside_the_repo(tmp_path, monkeypatch):
@@ -613,8 +614,8 @@ def test_inline_fix_refuses_a_path_outside_the_repo(tmp_path, monkeypatch):
     _sandbox(tmp_path, repo, monkeypatch)
     run = B._BuildRun(str(repo), "issue", False, False, False)
     monkeypatch.setattr(B, "_ask_main_model",
-                        lambda run_, finding: {"path": "../escape.py",
-                                               "content": "boom\n"})
+                        lambda run_, finding, before="": {"path": "../escape.py",
+                                                          "content": "boom\n"})
     assert B._inline_fix(run, "minor — `x.py:1` — nope") is False
 
 
@@ -1028,3 +1029,116 @@ def test_ask_main_model_no_source_is_none(monkeypatch):
     monkeypatch.setattr(st, "client", None, raising=False)
     run = B._BuildRun("/nonexistent", "issue", False, False, False)
     assert B._ask_main_model(run, "a finding") is None
+
+
+# --- 0.186.0 inline-fix guard rails ------------------------------------------
+
+def _fix_run(tmp_path, monkeypatch, file_body="x = 1\n"):
+    """A one-file finding against nx/mod.py, with the side-call stubbed to
+    return `content` for the path the finding names."""
+    repo = _repo(tmp_path)
+    _sandbox(tmp_path, repo, monkeypatch)
+    (repo / "nx" / "mod.py").write_text(file_body)
+    _git_ok(repo, "add", "-A")  # content differs from the committed base unless
+    # file_body == "x = 1\n"; amend so the tree is always clean afterward.
+    _git_ok(repo, "commit", "--amend", "-qm", "base2")
+    run = B._BuildRun(str(repo), "issue", False, False, False)
+    run.spec = SPEC
+    seen = {}
+
+    def fake(run_, finding, before=""):
+        seen["payload_before"] = before
+        return fake.answer
+
+    fake.answer = {"path": "nx/mod.py", "content": "x = 2\n"}
+    monkeypatch.setattr(B, "_ask_main_model", fake)
+    finding = "major — `nx/mod.py:1` — x should be 2 — set it to 2"
+    return repo, run, fake, finding, seen
+
+
+def test_inline_fix_sends_the_current_file_contents(tmp_path, monkeypatch):
+    repo, run, fake, finding, seen = _fix_run(tmp_path, monkeypatch)
+    assert B._inline_fix(run, finding) is True
+    assert seen["payload_before"] == "x = 1\n"
+
+
+def test_inline_fix_refuses_a_shrunken_file(tmp_path, monkeypatch, capsys):
+    repo, run, fake, finding, seen = _fix_run(tmp_path, monkeypatch)
+    # make `before` non-empty and big enough that 6 chars is a >40% shrink
+    big = "x = 1\n" + "# pad line\n" * 20
+    (repo / "nx" / "mod.py").write_text(big)
+    _git_ok(repo, "add", "-A")
+    _git_ok(repo, "commit", "-qm", "big")
+    run.notes.clear()
+    fake.answer = {"path": "nx/mod.py", "content": "x = 2\n"}
+    assert B._inline_fix(run, finding) is False
+    assert (repo / "nx" / "mod.py").read_text() == big  # untouched
+    assert any("shrank the file" in n for n in run.notes)
+
+
+def test_inline_fix_refuses_a_file_that_is_too_large(tmp_path, monkeypatch):
+    repo, run, fake, finding, seen = _fix_run(
+        tmp_path, monkeypatch, file_body="x = 1\n# " + "p" * 20100 + "\n")
+    assert B._inline_fix(run, finding) is False
+    assert any("too large" in n for n in run.notes)
+
+
+def test_inline_fix_refuses_when_the_file_changed_during_the_call(
+        tmp_path, monkeypatch):
+    """The clobber guard: the fake model call rewrites the file on disk, so the
+    post-call re-read no longer matches the `before` baseline."""
+    repo, run, fake, finding, seen = _fix_run(tmp_path, monkeypatch)
+    fake.answer = {"path": "nx/mod.py", "content": "x = 2\n"}
+
+    def clobbering_model(run_, finding, before=""):
+        (repo / "nx" / "mod.py").write_text("x = 'clobbered'\n")
+        return fake.answer
+
+    monkeypatch.setattr(B, "_ask_main_model", clobbering_model)
+    assert B._inline_fix(run, finding) is False
+    assert (repo / "nx" / "mod.py").read_text() == "x = 'clobbered'\n"
+    assert any("changed on disk" in n for n in run.notes)
+
+
+def test_inline_fix_reverts_when_the_answer_does_not_compile(
+        tmp_path, monkeypatch):
+    repo, run, fake, finding, seen = _fix_run(tmp_path, monkeypatch)
+    fake.answer = {"path": "nx/mod.py", "content": "x = (\n"}
+    assert B._inline_fix(run, finding) is False
+    assert (repo / "nx" / "mod.py").read_text() == "x = 1\n"
+    assert any("did not compile" in n for n in run.notes)
+
+
+def test_structural_fix_is_honest_about_no_changes(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    _sandbox(tmp_path, repo, monkeypatch)
+    run = B._BuildRun(str(repo), "issue", False, False, False)
+    run.spec = SPEC
+    monkeypatch.setattr(B, "_run_agent", lambda *a, **k: "files changed: none")
+    assert B._structural_fix(
+        run, "major — `nx/mod.py:1` `nx/other.py:2` — redesign it") is False
+    assert any("landed no changes" in n for n in run.notes)
+
+
+def test_run_build_caps_the_issue(tmp_path, monkeypatch, capsys):
+    repo = _repo(tmp_path)
+    _sandbox(tmp_path, repo, monkeypatch)
+    _confirm(monkeypatch, False)  # abort at the gate is enough
+    seen_instructions = []
+
+    def fake(instruction, max_turns, tier="read", scope=None, worktree=None,
+             job_id=None, **_):
+        low = instruction.lower()
+        if "spec file" in low:
+            seen_instructions.append(instruction)
+        return "done"
+
+    monkeypatch.setattr("nx._subagent._run_sync_agent_body", fake)
+    long_issue = "x" * 5000
+    out = B.run_build(long_issue)
+    assert "aborted at the spec gate" in out
+    # the spec instruction was built from the CAPPED issue: it still contains
+    # the issue text but not past the 4000-char cap.
+    assert seen_instructions, "the spec agent never saw the issue"
+    assert "x" * 100 in seen_instructions[0]
+    assert "x" * 4001 not in seen_instructions[0]

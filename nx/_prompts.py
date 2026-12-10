@@ -324,9 +324,10 @@ BUILD_FIX_SYSTEM = (
     "Reply with ONLY a JSON object, no markdown fence:\n"
     '{"path": "<repository-relative path>", "content": "<the file\'s FULL new '
     'content>"}\n'
-    "Rules: the finding names exactly one file — fix that file only. Return the "
-    "entire new file body, not a diff and not a snippet; the caller writes it "
-    "byte-for-byte over the old file. Keep the change minimal: the smallest "
+    "Rules: the finding names exactly one file — fix that file only; its FULL "
+    "current contents are included in the payload. Return the entire new file "
+    "body, not a diff and not a snippet; the caller writes it byte-for-byte "
+    "over the old file. Keep the change minimal: the smallest "
     "edit that resolves the finding, no reformatting, no unrelated "
     "improvements.\n"
     'If you cannot produce a correct file from the information given, reply '

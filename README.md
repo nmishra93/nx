@@ -115,6 +115,8 @@ Full annotated example: [`sources.example.env`](sources.example.env).
   rules, pending work, next step), plus a verbatim log of your own turns that
   nx writes itself — so a compressed session continues without re-asking,
   re-deriving, or putting words in your mouth.
+- **Spec-driven builds** — `/build [issue]` runs the spec → parallel
+  implementers → critique → fixes pipeline on a feature branch.
 - **Web search** — SearXNG-backed, with an installer for a loopback-only
   instance (`nx setup`).
 - **Batch mode** — `nx run` executes task files headlessly, in parallel.

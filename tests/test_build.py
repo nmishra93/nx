@@ -20,6 +20,13 @@ The contract this file pins:
    on the feature branch; a conflict re-runs the package exactly ONCE.
 6. CRITIQUE LADDER — one-file findings are fixed inline, structural findings go
    to exactly one sub-agent, and there is at most ONE re-critique.
+
+SEAM RULE (0.185.0): parallel-path tests (yolo + worktrees) patch
+`nx._subagent.spawn_agent_job` (the `_solo_job` helper); sequential-path tests
+patch `nx._subagent._run_sync_agent_body` (the `_stub_agents` helper) because
+sequential phases now run the agent loop foreground on the calling thread.
+`_FakeJob` must mirror the real `AgentJob` protocol (`is_done()` + `join()`;
+the real `done` is an Event attribute, not a method).
 """
 import json
 import os
@@ -71,6 +78,9 @@ def _sandbox(tmp_path, repo, monkeypatch):
     monkeypatch.setattr(st, "PROJECT_ROOT_IS_GIT", True, raising=False)
     monkeypatch.setattr(st, "YOLO", False, raising=False)
     monkeypatch.setattr(nx, "NX_SUBAGENTS", True, raising=False)
+    # 0.185.0: /build preflights the write tier (NX_SUBAGENT_WRITE), so the
+    # sandbox opts in like the attended sessions /build is for.
+    monkeypatch.setattr(nx, "NX_SUBAGENT_WRITE", 1, raising=False)
     return home
 
 
@@ -159,7 +169,7 @@ class _FakeJob:
         self.join_timeouts = []
         self.joined = False
 
-    def done(self):
+    def is_done(self):
         return self.finished
 
     def join(self, timeout=None):
@@ -288,6 +298,7 @@ def test_preflight_refuses_with_subagents_off(tmp_path, monkeypatch):
 def test_preflight_refuses_a_non_git_root(tmp_path, monkeypatch):
     plain = tmp_path / "plain"
     plain.mkdir()
+    monkeypatch.setattr(nx, "NX_SUBAGENT_WRITE", 1, raising=False)
     monkeypatch.setattr(st, "PROJECT_ROOT", str(plain), raising=False)
     out = B.run_build("do a thing")
     assert "not a git repository" in out
@@ -367,6 +378,29 @@ def test_happy_path_branches_packages_and_commits(tmp_path, monkeypatch, capsys)
     assert "package edit" in blob
     assert "2/2 done" in out
     assert "Nothing was pushed" in out
+
+
+def test_sequential_package_agents_run_foreground(tmp_path, monkeypatch, capsys):
+    """0.185.0: in sequential (attended) mode the package agents are driven
+    through the foreground seam (`_run_sync_agent_body`) — a normal answer is
+    collected, the report is written and the work lands. This pins the seam
+    being ACTUALLY driven, not just not-refused: `_stub_agents` patches it, so
+    an answer from the package fake proves the call went through it."""
+    repo = _repo(tmp_path)
+    (repo / "README.md").write_text("base\n")
+    _git_ok(repo, "add", "-A")
+    _git_ok(repo, "commit", "-qm", "readme")
+    _sandbox(tmp_path, repo, monkeypatch)
+    _no_side_model(monkeypatch)
+    calls = _stub_agents(monkeypatch, [])
+    _confirm(monkeypatch, True)
+    out = B.run_build("add a helper")
+    assert not out.startswith("/build aborted"), out
+    assert "package" in [c[0] for c in calls], calls  # the foreground seam ran
+    report = [os.path.join(r, f) for r, _, fs in
+              os.walk(os.path.join(str(repo), ".nx", "build"))
+              for f in fs if f == "alpha-helper.md"]
+    assert report and "implemented" in open(report[0]).read()
 
 
 def test_parallel_packages_land_in_their_own_worktrees(tmp_path, monkeypatch):
@@ -649,7 +683,7 @@ def test_run_packages_fans_out_jobs_only_when_parallel(tmp_path, monkeypatch):
     the abort path can bound its wait and /tabs can see the packages."""
     repo = _repo(tmp_path)
     _sandbox(tmp_path, repo, monkeypatch)
-    monkeypatch.setattr(B, "_package_agent", lambda run_, pkg, quiet: None)
+    monkeypatch.setattr(B, "_package_agent", lambda run_, pkg: None)
     monkeypatch.setattr(B, "_merge_packages", lambda run_: None)
 
     def boom(*a, **k):

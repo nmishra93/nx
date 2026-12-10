@@ -268,6 +268,22 @@ def test_subagent_bash_find_veto_matches_risk_classifier(nx_fresh):
     assert sub_flags == risk_flags
 
 
+def test_agentjob_contract(nx_fresh):
+    """0.185.0: the handle's real protocol — `is_done()` (the old `def done()`
+    shadowed the `done` Event attribute, so `job.done()` raised TypeError) and
+    `join()` returning the full answer once the event is set. Constructed
+    directly, NOT via spawn: nothing is registered in the async ledger."""
+    from nx._subagent import AgentJob, _ASYNC_AGENTS
+    job = AgentJob("t-contract")
+    assert job.job_id not in _ASYNC_AGENTS  # direct construction registers nothing
+    assert job.is_done() is False
+    assert job.join(timeout=0) is None
+    job._full_answer = "the full answer"
+    job.done.set()
+    assert job.is_done() is True
+    assert job.join(timeout=0) == "the full answer"
+
+
 def test_subagent_bash_write_tier_unblocked(nx_fresh, monkeypatch):
     """0.103.17: a write/implement-tier agent gets the parent's real run_bash
     (its own _confirm gate) instead of the read-only allowlist — building and

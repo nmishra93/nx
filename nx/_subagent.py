@@ -1277,7 +1277,9 @@ class AgentJob:
         self._full_answer: "str | None" = None
         self.done = threading.Event()
 
-    def done(self) -> bool:
+    def is_done(self) -> bool:
+        """True once the job finalized. (0.185.0: `done` is the Event attribute
+        itself — the old `def done()` shadowed it, so `job.done()` raised.)"""
         return self.done.is_set()
 
     def join(self, timeout: "float | None" = None) -> "str | None":

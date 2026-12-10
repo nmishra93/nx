@@ -15,12 +15,15 @@ reviewable feature branch:
                      yolo mode, so parallel writers cannot trample each other);
                      the orchestrator commits each package's work into the
                      feature branch (a merge conflict re-runs that package ONCE
-                     with the conflict as its spec, then stops). Since 0.157.0
-                     every agent is a joinable job from `nx._subagent.
-                     spawn_agent_job` (announce=False — no [Runtime note], the
-                     pipeline joins the handle itself), so the packages are
-                     visible in `/tabs` and the sub-agent layer's concurrency
-                     semaphore caps the fan-out.
+                     with the conflict as its spec, then stops). Parallel only
+                     under yolo + worktrees: there the agents are joinable jobs
+                     from `nx._subagent.spawn_agent_job` (announce=False — no
+                     [Runtime note], the pipeline joins the handle itself),
+                     visible in `/tabs`, capped by the layer's concurrency
+                     semaphore. Anywhere else the packages run one after
+                     another on the parent thread, so every write hits the
+                     normal Y/n approval gate (0.185.0 restored this: a quiet
+                     worker thread cannot show the prompt an edit raises).
   phase 3  critique  the scoped reviewer tier (`tier="critique"`), focus = the
                      spec's acceptance criteria. Run through the joinable job so
                      the findings parse from the reviewer's COMPLETE answer (the
@@ -41,9 +44,10 @@ always-on budget in tests/test_initial_context.py must not move). The model may
 *suggest* `/build` in prose when a task looks complex; the user decides.
 
 State is the run dir's files plus one in-memory object per invocation; there is
-no new storage, no sqlite, and no new dependency. Every agent it runs is a job
-on the shared sub-agent layer (`spawn_agent_job`, 0.157.0), so `/build` owns no
-threads of its own — it starts jobs and joins handles. `NX_BUILD_VERBOSE=1`
+no new storage, no sqlite, and no new dependency. In parallel mode every agent
+runs as a job on the shared sub-agent layer (`spawn_agent_job`), so `/build`
+owns no threads of its own; in sequential mode the agent loop runs on the
+calling thread. `NX_BUILD_VERBOSE=1`
 prints a progress line per step (default: the spec, the gate, and the final
 report).
 """
@@ -418,13 +422,25 @@ def _start_agent(instruction: str, *, tier: str, scope,
 
 
 def _run_agent(run: _BuildRun, instruction: str, *, tier: str, scope,
-               worktree: str | None, max_turns: int, quiet: bool = True,
+               worktree: str | None, max_turns: int,
                system_prompt: str | None = None) -> str:
     """Run one sub-agent and BLOCK for its full answer — the driver's "wait for
-    this phase" shape, on top of `_start_agent`'s joinable job. `quiet` is
-    accepted for call-site compatibility and IGNORED: the job's worker thread is
-    quiet by construction (it cannot touch the parent's terminal), which is what
-    the sequential phases passed `quiet=False/True` to influence before."""
+    this phase" shape.
+
+    Two paths (0.185.0):
+      sequential (attended) — the agent loop runs FOREGROUND on the calling
+        thread via `_run_sync_agent_body`, so write-tier approval prompts have
+        a terminal to appear on and the normal Y/n gate is real again. Only
+        the parallel phase (yolo + worktrees) keeps the joinable job path,
+        where `announce=False` jobs + /tabs visibility matter and a quiet
+        worker cannot auto-deny an edit (yolo auto-approves)."""
+    if not (run.parallel and run.use_worktrees):
+        from ._subagent import _run_sync_agent_body
+        try:
+            return _run_sync_agent_body(instruction, max_turns, tier=tier,
+                                        scope=scope, worktree=worktree)
+        except Exception as e:  # noqa: BLE001 — same shape as a failed join
+            return f"ERROR: the foreground sub-agent raised {type(e).__name__}: {e}"
     job = _start_agent(instruction, tier=tier, scope=scope, worktree=worktree,
                        max_turns=max_turns, system_prompt=system_prompt)
     answer = job.join()
@@ -495,9 +511,10 @@ def _create_pkg_worktree(run: _BuildRun, pkg: _BuildPackage) -> str | None:
     return wt
 
 
-def _package_agent(run: _BuildRun, pkg: _BuildPackage, quiet: bool) -> None:
+def _package_agent(run: _BuildRun, pkg: _BuildPackage) -> None:
     """The SEQUENTIAL package run: create its worktree (when enabled) on this
-    thread, run the agent, land the answer. Never raises — a failed package is
+    thread, run the agent FOREGROUND on this thread (so approval prompts reach
+    the user's terminal), land the answer. Never raises — a failed package is
     a reported status, not a dead pipeline. The parallel phase does not use this
     path (see `_start_package_job`): it creates every worktree on the main
     thread first (the repo's worktree lock is never touched from two threads)
@@ -509,7 +526,6 @@ def _package_agent(run: _BuildRun, pkg: _BuildPackage, quiet: bool) -> None:
         answer = _run_agent(run, _package_instruction(run, pkg), tier="implement",
                             scope=pkg.paths or None, worktree=pkg.worktree,
                             max_turns=_env_int("NX_BUILD_PACKAGE_TURNS", 80),
-                            quiet=quiet,
                             system_prompt=_phase_prompt("BUILD_PACKAGE_SYSTEM"))
         _collect_package(run, pkg, answer)
     except Exception as e:  # noqa: BLE001 — one package must not kill the run
@@ -559,7 +575,10 @@ def _run_packages(run: _BuildRun) -> None:
     """Phase 2. Parallel only where it is honest: a yolo session (nobody is
     waiting to approve a diff, so a quiet worker thread cannot auto-deny an
     edit) with worktree isolation available. Anywhere else the packages run one
-    after another on the parent thread so every write hits the normal Y/n gate.
+    after another on the parent thread so every write hits the normal Y/n gate
+    (0.185.0: the sequential path runs the agent loop FOREGROUND via
+    `_run_agent`'s `_run_sync_agent_body` branch — the pre-0.185 joinable-job
+    path could not show an approval prompt and the writes were auto-denied).
 
     Concurrency (0.157.0): the sub-agent layer's joinable handle does the
     thread management — one `spawn_agent_job(announce=False)` per package, all
@@ -611,7 +630,7 @@ def _run_packages(run: _BuildRun) -> None:
         why = "not yolo" if not run.parallel else "no worktree isolation"
         _step(run, f"phase 2: {len(pkgs)} packages sequentially ({why})")
         for pkg in pkgs:
-            _package_agent(run, pkg, quiet=False)
+            _package_agent(run, pkg)
     _merge_packages(run)
 
 
@@ -702,7 +721,6 @@ def _retry_package(run: _BuildRun, pkg: _BuildPackage, detail: str) -> None:
     answer = _run_agent(run, conflict, tier="implement", scope=pkg.paths or None,
                         worktree=pkg.worktree,
                         max_turns=_env_int("NX_BUILD_PACKAGE_TURNS", 80),
-                        quiet=run.parallel and run.use_worktrees,
                         system_prompt=_phase_prompt("BUILD_PACKAGE_SYSTEM"))
     pkg.answer = answer or ""
     _write_package_report(run, pkg)
@@ -795,8 +813,16 @@ def _phase_critique(run: _BuildRun) -> list[str]:
     # handle's join() returns the reviewer's complete answer (0.157.0 fix).
     # max_turns=0 mirrors `critique()`: the tier owns the reviewer's budget
     # through the standard spawn floors (there is no separate knob for it).
-    text = _run_agent(run, _critique_instruction(run, paths), tier="critique",
-                      scope=None, worktree=None, max_turns=0)
+    # Phase 3 (0.185.0) always uses the joinable job path — the critique tier
+    # is READ-only, so the sequential/foreground branch would serve it too,
+    # but the complete-answer contract lives on the job handle's join().
+    _was = run.parallel and run.use_worktrees
+    run.parallel, run.use_worktrees = True, True
+    try:
+        text = _run_agent(run, _critique_instruction(run, paths), tier="critique",
+                          scope=None, worktree=None, max_turns=0)
+    finally:
+        run.parallel, run.use_worktrees = _was, _was
     run.critique_texts.append(text)
     _write_critique(run, text)
     if isinstance(text, str) and text.startswith("ERROR"):
@@ -919,7 +945,6 @@ def _structural_fix(run: _BuildRun, finding: str) -> bool:
         answer = _run_agent(run, _fix_instruction(run, finding), tier="implement",
                             scope=paths or None, worktree=None,
                             max_turns=_env_int("NX_BUILD_FIX_TURNS", 60),
-                            quiet=False,
                             system_prompt=_phase_prompt("BUILD_PACKAGE_SYSTEM"))
     except Exception as e:  # noqa: BLE001 — a failed fix is a reported finding
         _note(run, f"  fix agent failed: {type(e).__name__}: {e}")
@@ -1067,6 +1092,9 @@ def _preflight(repo: str) -> str | None:
         return ("sub-agents are off (NX_SUBAGENTS=0) — /build runs a spec agent, "
                 "one agent per work package and a reviewer; turn sub-agents on "
                 "first")
+    from ._subagent_tiers import _write_tier_enabled
+    if not _write_tier_enabled():
+        return ("/build needs write-tier sub-agents — enable NX_SUBAGENT_WRITE")
     if not _is_git(repo):
         return (f"not a git repository: {repo} — /build needs a git project "
                 "root (it works on its own feature branch)")
@@ -1122,7 +1150,6 @@ def run_build(issue: str, state=None) -> str:
             run.spec = _run_agent(run, _spec_instruction(run), tier="implement",
                                   scope=_spec_scope(run),
                                   worktree=None, max_turns=_SPEC_AGENT_TURNS,
-                                  quiet=False,
                                   system_prompt=_phase_prompt("BUILD_SPEC_SYSTEM")) or ""
         except Exception as e:  # noqa: BLE001 — a dead spec agent is an abort
             run.spec = ""
@@ -1138,6 +1165,11 @@ def run_build(issue: str, state=None) -> str:
         if not run.spec.strip():
             _abort_note(run, "the spec agent produced no spec")
             return f"/build aborted: the spec agent produced no spec — see {run.run_dir}"
+        if run.spec.startswith("ERROR"):
+            # A refusal string is not a spec — never show it at the gate as one.
+            _abort_note(run, f"the spec agent refused: {run.spec[:300]}")
+            return (f"/build aborted: the spec agent refused — {run.spec[:300]} "
+                    f"— see {run.run_dir}")
         run.packages = _parse_spec(run)
         if not run.spec.lstrip().startswith("#"):
             # The agent answered in prose instead of writing the file: keep the
@@ -1209,9 +1241,9 @@ def _join_package_threads(run: _BuildRun, timeout: float = 20.0) -> None:
     and the run note names it. A job that finished during the wait still gets
     its answer + report file collected."""
     for pkg, job in getattr(run, "jobs", []):
-        if not job.done():
+        if not job.is_done():
             job.join(timeout=timeout)
-        if job.done():
+        if job.is_done():
             _collect_package(run, pkg, job.join(timeout=0))
         else:
             _note(run, f"  package {pkg.name} is still running; its work stays "

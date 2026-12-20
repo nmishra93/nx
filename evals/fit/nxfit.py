@@ -54,6 +54,13 @@ PASS_AT = 0.8
 RESULTS_DIR = HERE / "results"        # gitignored
 
 
+def _cfg_env(cfg: dict) -> dict:
+    """A config's env knobs as strings; `{REPO}` expands to the nx checkout (so a committed config can point
+    NX_PROCEDURES at docs/procedures.example.json without an absolute path)."""
+    repo = str(HERE.parent.parent)
+    return {k: str(v).replace("{REPO}", repo) for k, v in cfg.get("env", {}).items()}
+
+
 # ---------------------------------------------------------------------------------------------- grading
 def grade(task, run: Run) -> dict:
     checks = universal_checks(run, task.writes_ok) + task.grade(run)
@@ -154,7 +161,7 @@ def preflight(cfgs: list[dict], nx: str) -> list[str]:
             if cfg.get("model"):
                 line["model"] = cfg["model"]
             (t / "t.jsonl").write_text(json.dumps(line) + "\n")
-            env = {**os.environ, "NX_HOME": str(t / "home"), "NX_SKIP_STARTUP_PROBES": "1", **{k: str(v) for k, v in cfg.get("env", {}).items()}}
+            env = {**os.environ, "NX_HOME": str(t / "home"), "NX_SKIP_STARTUP_PROBES": "1", **_cfg_env(cfg)}
             try:
                 p = subprocess.run([nx, "run", "-f", str(t / "t.jsonl"), "--max-turns", "2"], cwd=t, env=env, capture_output=True, text=True, timeout=200)
                 res = next((json.loads(ln) for ln in reversed(p.stdout.splitlines()) if ln.startswith("{")), {})
@@ -208,7 +215,7 @@ def _run_one(cfg: dict, task, rep: int, nx: str, dry: bool, root: Path, ctl: Pat
         lines.append(line)
     (ctl / "tasks.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
     env = {**os.environ, **GIT_ENV, "NX_HOME": str(home), "NX_SKIP_STARTUP_PROBES": "1", "NX_APPROVAL": "yolo",
-           "PATH": f"{ws/'bin'}:{os.environ['PATH']}", **{k: str(v) for k, v in cfg.get("env", {}).items()},
+           "PATH": f"{ws/'bin'}:{os.environ['PATH']}", **_cfg_env(cfg),
            **{k: str(v) for k, v in task.env.items()}}
     env.pop("TMPDIR", None)
     cmd = [nx, "run", "-f", str(ctl / "tasks.jsonl"), "--yolo", "--max-turns", str(task.max_turns), "--continue-on-error"]

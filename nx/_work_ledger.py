@@ -163,8 +163,14 @@ def pre_final_note(msgs: list[dict[str, Any]]) -> str | None:
         return None
     sc = scan(msgs)
     floor = sc["last_user"] + 1
+    try:
+        from ._procedures import final_gaps
+        proc = final_gaps(msgs)
+    except Exception:  # noqa: BLE001
+        proc = []
     if not any(ok and i >= floor for i, _p, ok in sc["edits"]):
-        return None  # read-only / Q&A turn: nothing to verify
+        # read-only / Q&A turn: nothing to verify, but a skipped procedure step still counts
+        return ("before you finish: " + " ".join(proc) + " Then give your final answer.") if proc else None
     # already nudged this turn about the same state? (stateless: look for the mark)
     tail = [(_text(m)) for m in msgs[floor:] if isinstance(m, dict) and m.get("role") == "user"]
     fired = sum(1 for t in tail if t.startswith(_FINAL_MARK))
@@ -189,6 +195,7 @@ def pre_final_note(msgs: list[dict[str, Any]]) -> str | None:
             parts.append(f"your todo list still has {len(open_)} unfinished item(s) ("
                          + "; ".join(_clip(t.get("text", ""), 40) for t in open_[:3])
                          + ") — finish them or mark them done/dropped honestly.")
+    parts += proc
     if not parts or fired >= 2:
         return None
     if fired and not unv:  # second reminder only for the verification gap
@@ -303,6 +310,11 @@ _TLS = threading.local()
 
 def reset() -> None:
     _TLS.__dict__.clear()
+    try:
+        from . import _procedures
+        _procedures._TLS.__dict__.clear()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def pre_call(name: str, args: dict[str, Any]) -> str | None:
@@ -310,6 +322,13 @@ def pre_call(name: str, args: dict[str, Any]) -> str | None:
     else None. Never blocks twice: the retried identical call goes through."""
     if not enabled():
         return None
+    try:
+        from ._procedures import check_call
+        held = check_call(name, args)
+    except Exception:  # noqa: BLE001
+        held = None
+    if held:
+        return held
     if name == "memory_write" and not getattr(_TLS, "searched", False):
         if not getattr(_TLS, "bumped", False):
             _TLS.bumped = True

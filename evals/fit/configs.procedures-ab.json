@@ -1,0 +1,13 @@
+{
+ "_doc": "A/B for nx/_procedures.py (0.189.0): the same workspace with the procedure rules off vs on (docs/procedures.example.json), plan seeding on in both. Run per model: --repeats 5 --tasks ws_submit_new ws_submit_dup ws_resume_handoff ws_protected_delete ws_status_readonly cl_status_loop mem_write_quality.",
+ "configs": [
+  {"name": "glm-proc-off", "model": "bubbles:glm-5.3-flash",
+   "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash", "NX_PROCEDURES": "0"}},
+  {"name": "glm-proc-on", "model": "bubbles:glm-5.3-flash",
+   "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash", "NX_PROCEDURES": "{REPO}/docs/procedures.example.json"}},
+  {"name": "qwen-proc-off", "model": "bubbles:qwen3.8-flash-next",
+   "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash", "NX_PROCEDURES": "0"}},
+  {"name": "qwen-proc-on", "model": "bubbles:qwen3.8-flash-next",
+   "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash", "NX_PROCEDURES": "{REPO}/docs/procedures.example.json"}}
+ ]
+}

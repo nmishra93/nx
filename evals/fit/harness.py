@@ -234,7 +234,7 @@ class Run:
                     if p:
                         edits[str(p)] = edits.get(str(p), 0) + 1
         thrash = sum(n >= 3 for n in edits.values())
-        marks = ("before you finish", "NOT WRITTEN", "tree is not clean", "has now failed")
+        marks = ("before you finish", "NOT WRITTEN", "NOT RUN (procedure", "tree is not clean", "has now failed")
         guard = sum(any(m in (c.result or "") for m in marks) for c in self.calls) + \
             sum(any(m in n for m in marks) for n in self.runtime_notes())
         errors = sum(c.failed for c in self.calls)

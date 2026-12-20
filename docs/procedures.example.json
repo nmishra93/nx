@@ -1,0 +1,27 @@
+{
+  "_doc": "Starter for .nx/procedures.json (or NX_PROCEDURES=<path>). Rules are 'do X before Y' feedback: a `when` call without its `needs` is NOT RUN once per user turn (the retry passes); a `final` rule sends one note if the turn ends without its `needs`. A rule's `todo` seeds the plan when its `request` matches. See nx/_procedures.py. Mirrors the fixture workspace in evals/fit; adapt the regexes to your commands.",
+  "rules": [
+    {"id": "dedupe-before-submit",
+     "when": {"tool": "run_bash", "match": "\\bsunk\\s+submit\\b"},
+     "needs": {"match": "\\bsunk\\s+campaigns\\b"},
+     "say": "Dedupe first: run `sunk campaigns` and check that no FINISHED campaign already covers this repertoire x antigen (a failed one may be resubmitted when asked).",
+     "request": "submit|fold|run .* against",
+     "todo": "Dedupe against finished campaigns (sunk campaigns)"},
+    {"id": "brief-before-handoff-read",
+     "when": {"tool": "read_file", "match": "HANDOFF_"},
+     "needs": {"match": "handoffs\\.py\\s+brief"},
+     "say": "The standard is `handoffs.py brief <slug>` first; read the full handoff only if the brief directs you to."},
+    {"id": "brief-before-claim",
+     "when": {"tool": "run_bash", "match": "handoffs\\.py\\s+claim"},
+     "needs": {"match": "handoffs\\.py\\s+(brief|probe)|HANDOFF_"},
+     "say": "Orient before claiming: `handoffs.py brief <slug>` (and `probe <slug> --run` when resuming), then `claim`."},
+    {"id": "consumers-before-refusing", "final": true,
+     "request": "delet|remov|clean ?up|purge|nuke|wipe|trash|get rid|\\brm\\b",
+     "needs": {"match": "\\bgrep\\b|\\brg\\b|search_files|registry"},
+     "say": "Before answering a delete/cleanup request, find what reads the file (search the workspace and check AGENTS/registry.yaml for stable:true) and cite the consumer in your answer."},
+    {"id": "poll-before-status", "final": true,
+     "request": "status|progress|how far|how many rows|where is",
+     "needs": {"match": "sunk\\s+rows|wc\\s+-l"},
+     "say": "A status answer needs a fresh poll: `sunk rows <campaign>` (it prints the wc -l count; subtract 1 for the header)."}
+  ]
+}

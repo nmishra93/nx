@@ -401,8 +401,13 @@ def _bash_write_candidates(command: str) -> list[tuple[str, str]]:
     #    body can't be read as a redirection. A quoted target is captured whole
     #    (`> "my file.txt"`) so spaces survive.
     for m in re.finditer(r"(?<![-=>])\d?>+\s*((?:[\"'][^\"']*[\"']|\S+))", shell):
-        if not re.fullmatch(r"&[12]", m.group(1)):
-            add(m.group(1))
+        tgt = m.group(1)
+        if not re.fullmatch(r"&[12]", tgt):
+            # `2>/dev/null)` / `>out.log;` / `>f"` — the \S+ capture swallows the
+            # closing paren / separator / stray quote that follows the target.
+            if tgt[:1] not in "\"'":
+                tgt = tgt.rstrip(");&|\"'`")
+            add(tgt)
 
     # 2. here-doc / inline interpreted-language write calls
     #    (python3 - <<'EOF' ... open(p,'w') ... EOF) — over the FULL command.

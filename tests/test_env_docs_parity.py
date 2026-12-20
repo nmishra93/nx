@@ -67,7 +67,7 @@ _ALLOWLIST = {
     "NX_REASONING_CAPTURE_CHARS": "internal: reasoning capture window (default 8000)",
     "NX_REASONING_ONLY_CHARS": "internal: reasoning-stall char threshold (default 36000)",
     "NX_REASONING_ONLY_TIME": "internal: reasoning-stall time threshold s (default 120)",
-    "NX_FORCED_FINAL_MAX_TOKENS": "internal: forced-final answer cap (default 2048)",
+    "NX_FORCED_FINAL_MAX_TOKENS": "internal: forced-final answer cap (default 8192; thinking counts against it)",
     "NX_RECOVERY_MIN_P": "internal: recovery sampling min_p (default 0.02)",
     "NX_RECOVERY_REPEAT_PENALTY": "internal: recovery repeat penalty (default 1.2)",
     "NX_RECOVERY_REPEAT_LAST_N": "internal: recovery repeat window (default 512)",

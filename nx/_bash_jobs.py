@@ -61,6 +61,27 @@ def _wrap_exit_trailer(command: str) -> str:
     return f"({command}\n); echo \"[exit: $?]\""
 
 
+_DETACH_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:nohup|setsid|disown)\b|\bdisown\b|(?<![&|>\d])&[ \t]*(?:$|\n|;)|(?<![&|>\d])&[ \t]+echo\b")
+
+
+def _shell_detach_trap(command: str) -> str | None:
+    """Refuse shell self-detach (`nohup x &`, `setsid`, `disown`, trailing `&`).
+
+    run_bash already detaches every command and backgrounds slow ones itself,
+    returning `[background] PID <n> | log: <path>` that wait_background /
+    kill_background / the auto-wake chain track. A job the SHELL detached is
+    invisible to all of that: it can't be waited on, killed, or woken for, and
+    the model then burns turns hunting it with ps/pgrep (ops_background_lifecycle:
+    12 turns, six of them process-table archaeology). NX_BG_GUARD=0 disables."""
+    if not _env_int("NX_BG_GUARD", 1) or not _DETACH_RE.search(command):
+        return None
+    return ("ERROR: don't detach with the shell (nohup / setsid / disown / trailing `&`): run_bash already runs "
+            "every command detached and backgrounds slow ones itself, returning `[background] PID <n> | log: "
+            "<path>` — that PID is what wait_background and kill_background act on, and finished jobs wake you. "
+            "A shell-detached job is untracked. Re-run the plain command (use timeout=N to wait N seconds for a "
+            "short one). Set NX_BG_GUARD=0 only if you truly need an untracked daemon.")
+
+
 def _heredoc_quote_trap(command: str) -> str | None:
     """Detect a heredoc whose delimiter is a quoting idiom, not a plain word.
 
@@ -842,7 +863,8 @@ def run_bash(command: str, timeout: int | None = None,
     NX_BASH_SLEEP_CAP (default 120) bounds the sleep-inferred poll window so
     "sleep 10m && cmd" cannot block the turn; 0 disables the cap.
     """
-    trap = _heredoc_quote_trap(command) or _heredoc_terminator_suffix_trap(command)
+    trap = (_heredoc_quote_trap(command) or _heredoc_terminator_suffix_trap(command)
+            or _shell_detach_trap(command))
     if trap:
         return trap
     # Harness-side upgrade (0.64.2): the model sometimes writes a grep-family

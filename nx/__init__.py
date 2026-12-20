@@ -803,7 +803,11 @@ st.MALFORMED_STREAM_RETRY_LIMIT = _env_int("NX_MALFORMED_STREAM_RETRIES", 2)
 # limit (0.40: the old `= 2` fallback here disagreed with the real default
 # of 3, and test_breaker_ergonomics only passed because of import order).
 st.MALFORMED_TOOL_BREAKER_LIMIT = _env_int("NX_MALFORMED_TOOL_BREAKER", 3)
-st.FORCED_FINAL_MAX_TOKENS = _env_int("NX_FORCED_FINAL_MAX_TOKENS", 2048)
+# 0.187.3: 8192, was 2048. Hybrid-reasoning mains (qwen3.8-flash-next) spend the
+# thinking phase INSIDE max_tokens; at 2048 the forced-final turn ended mid-think
+# with no final_answer ("stream cut ... recovery exhausted"), losing a run that had
+# already done the work (ops_spill_chase: 2 of 5 runs at the turn cap).
+st.FORCED_FINAL_MAX_TOKENS = _env_int("NX_FORCED_FINAL_MAX_TOKENS", 8192)
 # Reasoning token budget: cap on the model's thinking phase, sent as
 # {"reasoning": {"max_tokens": N}} in the request body. 0 = off (the default —
 # let the model self-terminate its thinking). /budget changes it live.

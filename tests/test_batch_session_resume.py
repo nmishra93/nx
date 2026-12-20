@@ -27,3 +27,16 @@ def test_opt_out(monkeypatch):
     monkeypatch.setenv("NX_BATCH_RESUME", "0")
     monkeypatch.setattr(_nx, "_load_session", lambda sid: {"messages": [{"role": "user", "content": "remember 48"}]})
     assert "remember 48" not in [m.get("content") for m in _batch._batch_start_messages({"session": "s"}, "s")]
+
+
+def test_task_start_index_survives_compaction():
+    inst = {"role": "user", "content": "do it"}
+    msgs = [{"role": "system", "content": "s"}] + [{"role": "user", "content": f"m{i}"} for i in range(5)] + [inst]
+    assert _batch._task_start_index(msgs, inst, len(msgs)) == len(msgs)          # untouched list
+    # fold: head replaced in place by one digest, instruction kept -> found by identity
+    msgs[:] = [msgs[0], {"role": "user", "content": "[Compressed context — 6 earlier turns summarized; last 1 kept verbatim]\nx"}, inst, {"role": "assistant", "content": "ans"}]
+    assert _batch._task_start_index(msgs, inst, 7) == 3
+    assert msgs[3:][0]["content"] == "ans"
+    # instruction itself folded away: start after the newest digest
+    msgs[:] = [msgs[0], {"role": "user", "content": "[Compressed context — 9 earlier turns summarized; last 1 kept verbatim]\ny"}, {"role": "assistant", "content": "ans2"}]
+    assert _batch._task_start_index(msgs, inst, 7) == 2

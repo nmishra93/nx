@@ -764,7 +764,8 @@ def _run_one_task(task: dict[str, Any], run_id: str, idx: int,
             raise RuntimeError("no active model source — set NX_BASE_URL/NX_SOURCE_* or use --source")
         _ensure_ctx_probe(st.ACTIVE)
         task_metrics = st._active_metrics()
-        messages = _batch_start_messages(task, session_id) + [{"role": "user", "content": instruction}]
+        instruction_msg = {"role": "user", "content": instruction}
+        messages = _batch_start_messages(task, session_id) + [instruction_msg]
         start_idx = len(messages)
         summary = _m._run_model_turn_loop(messages, on_step=None,
                                           max_turns_override=max_turns)
@@ -848,6 +849,7 @@ def _run_one_task(task: dict[str, Any], run_id: str, idx: int,
             result["wakes"] = wakes
         if chain_capped:
             summary = {"status": "cap", "turns": total_turns}
+        start_idx = _task_start_index(messages, instruction_msg, start_idx)
         result.update(_m._one_shot_result(messages, start_idx, summary,
                                           time.time() - started,
                                           metrics=task_metrics))
@@ -892,6 +894,27 @@ def _run_one_task(task: dict[str, Any], run_id: str, idx: int,
             if _QUIET_HOLDERS <= 0:
                 _ASYNC_QUIET_SLOTS.quiet = False
     return result
+
+
+def _task_start_index(messages: list[dict[str, Any]], instruction_msg: dict[str, Any], start_idx: int) -> int:
+    """Where this task's own messages begin NOW (0.187.5).
+
+    `start_idx` was taken before the turn loop; autocompression folds the head of
+    `messages` IN PLACE, so on a long (or resumed) task the list shrinks below it
+    and `messages[start_idx:]` was empty — the result line came back with
+    final_answer "" and no trace although the transcript held both. The
+    instruction message survives a fold unless it was itself folded; find it by
+    identity, else start just after the newest digest, else from the top."""
+    if start_idx <= len(messages) and start_idx > 0 and messages[start_idx - 1] is instruction_msg:
+        return start_idx
+    for i in range(len(messages) - 1, -1, -1):
+        if messages[i] is instruction_msg:
+            return i + 1
+    from ._compress import _is_summary_msg
+    for i in range(len(messages) - 1, -1, -1):
+        if _is_summary_msg(messages[i]):
+            return i + 1
+    return 0
 
 
 def _batch_start_messages(task: dict[str, Any], session_id: str) -> list[dict[str, Any]]:

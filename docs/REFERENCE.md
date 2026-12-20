@@ -326,6 +326,7 @@ so an explicit `nx gc` always evaluates every rule. Exit codes: 0 = done,
 | `NX_BASH_POLL_SECONDS` | how long a `run_bash` call polls inline before backgrounding as a fallback beyond its timeout (default 3) |
 | `NX_BASH_READONLY_POLL_SECONDS` | inline poll window for commands `_risk` classifies as read-only exploration (`ls`/`cat`/`grep`/`git log`/…): these rarely need 3 s but often exceed it under load, and backgrounding one just schedules a later wake turn. Default `15` (seconds); only applies when the model passed no explicit `timeout` — an explicit value still wins, capped by `NX_BASH_TIMEOUT_CAP` as usual |
 | `NX_ORIENTATION` | append a one-time working-directory + read-only-tools note to fresh sessions (default `1`; `0` disables) |
+| `NX_BATCH_RESUME` | `nx run` tasks that name the same `session` id continue one conversation (default `1`; `0` = every task starts fresh and the id only names the saved transcript) |
 | `NX_BG_GUARD` | refuse shell self-detach in run_bash (`nohup`/`setsid`/`disown`/trailing `&`) — nx backgrounds and tracks slow commands itself (default `1`; `0` disables) |
 | `NX_THINK_NOTE` | include the thinking-discipline paragraph in the orientation note (default `1`; `0` disables) |
 | `NX_CLOCK` | current date/time in the session-start note, plus one append-only time note when a new user message arrives after a long gap (default `1`; `0` disables) |

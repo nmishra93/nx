@@ -178,6 +178,9 @@ def run_one(cfg: dict, task, rep: int, out: Path, nx: str, dry: bool) -> dict:
             for f in ctl.iterdir():
                 shutil.copy(f, dest / f.name)
             shutil.copytree(sandbox / "ws", dest / "ws", symlinks=True, dirs_exist_ok=True)
+            db = sandbox / "home" / "sessions" / "sessions.sqlite"   # full transcript (compaction digests included)
+            if db.is_file():
+                shutil.copy(db, dest / "sessions.sqlite")
         except OSError as e:  # archiving is best-effort; never lose the result or leak the sandbox
             print(f"warn: could not archive {dest}: {e}", file=sys.stderr)
         finally:

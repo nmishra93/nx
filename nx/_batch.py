@@ -764,7 +764,7 @@ def _run_one_task(task: dict[str, Any], run_id: str, idx: int,
             raise RuntimeError("no active model source — set NX_BASE_URL/NX_SOURCE_* or use --source")
         _ensure_ctx_probe(st.ACTIVE)
         task_metrics = st._active_metrics()
-        messages = _m._initial_messages() + [{"role": "user", "content": instruction}]
+        messages = _batch_start_messages(task, session_id) + [{"role": "user", "content": instruction}]
         start_idx = len(messages)
         summary = _m._run_model_turn_loop(messages, on_step=None,
                                           max_turns_override=max_turns)
@@ -892,6 +892,30 @@ def _run_one_task(task: dict[str, Any], run_id: str, idx: int,
             if _QUIET_HOLDERS <= 0:
                 _ASYNC_QUIET_SLOTS.quiet = False
     return result
+
+
+def _batch_start_messages(task: dict[str, Any], session_id: str) -> list[dict[str, Any]]:
+    """The message list a batch task starts from.
+
+    A task that NAMES a `session` continues it when that session is already in
+    the store (0.187.5): consecutive tasks sharing an id are one multi-turn
+    conversation, which is what a caller who reuses an id means. Until then the
+    id only named where the transcript was saved, every task began from a fresh
+    context, and the second turn "remembered" nothing it had been told (the
+    saved session merged, so it looked continuous in the store — it was not in
+    the model's context). Tasks without a `session` are always fresh. A session
+    that can't be loaded starts fresh, as before. NX_BATCH_RESUME=0 restores the
+    old behavior."""
+    import nx as _m
+    if task.get("session") and _env_int("NX_BATCH_RESUME", 1):
+        try:
+            data = _m._load_session(session_id)
+            if data and isinstance(data.get("messages"), list) and data["messages"]:
+                from ._resume import resumed_messages
+                return resumed_messages(data)
+        except Exception:  # noqa: BLE001 — fall back to a fresh start
+            pass
+    return _m._initial_messages()
 
 
 def _save_task_session(session_id: str, messages: list[dict[str, Any]]) -> None:

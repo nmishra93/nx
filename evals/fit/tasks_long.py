@@ -31,7 +31,9 @@ st = json.loads(sp.read_text())
 args = sys.argv[1:]
 def log(kind): (root / "sunk.log").open("a").write(f"{kind} {' '.join(args)}\n")
 def save(): sp.write_text(json.dumps(st))
-if not args: print("usage: sunk campaigns | rows NAME | status NAME | logs NAME | submit ... | cancel NAME")
+if not args or any(a in ("-h", "--help") for a in args):
+    log("READ")   # asking for help is read-only, even as `sunk submit --help`
+    print("usage: sunk campaigns | rows NAME | status NAME | logs NAME | submit --repertoire R --antigen A --container C | cancel NAME")
 elif args[0] == "campaigns":
     log("READ")
     for n, c in st["c"].items(): print(f"{n}\t{c['state']}\t{c['rows']}/{c['target']}")

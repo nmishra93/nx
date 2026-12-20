@@ -464,6 +464,7 @@ def check_bash_write_fence(command: str) -> str:
         return ""
     roots = _writable_roots()
     outside: list[str] = []
+    unresolved: list[str] = []
     for raw, source in _bash_write_candidates(command):
         if raw in ("/dev/null", "/dev/stdout", "/dev/stderr"):
             continue
@@ -474,7 +475,7 @@ def check_bash_write_fence(command: str) -> str:
         # redirection or a binary's argv (cp a b, tee -a notes) is an ordinary
         # relative path, judged below like one.
         if source == _LANG_VAR:
-            outside.append(raw)
+            unresolved.append(raw)
             continue
         expanded = os.path.expanduser(raw)
         if not os.path.isabs(expanded):
@@ -491,6 +492,22 @@ def check_bash_write_fence(command: str) -> str:
             )
         if _BASH_VAR_RE.search(raw) or not _under_any(real, roots):
             outside.append(raw)
+    if unresolved and not outside:
+        # Not "outside the roots": the scanner only saw a NAME (p, dest,
+        # self.path) and cannot tell where it points. Say so, and name the
+        # two shapes that pass — models otherwise burn turns (and save wrong
+        # memories) believing a plain variable is a forbidden path.
+        return (
+            "ERROR: write fence: bash command writes through "
+            + ", ".join(sorted(set(unresolved)))
+            + ", a variable/expression whose destination the fence cannot"
+            " resolve statically (it is NOT known to be outside the project)."
+            " No part of the command ran. Either use write_file / edit_file"
+            " (one call per file), or write with a literal relative path in the"
+            " call itself, e.g. open('sections/a.json', 'w') or"
+            " Path('sections/a.json').write_text(...)."
+        )
+    outside += unresolved
     if outside:
         return (
             "ERROR: write fence: bash command writes to "

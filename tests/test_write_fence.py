@@ -423,3 +423,18 @@ def test_run_tool_dispatch_bash_refused_outside(tmp_path, monkeypatch, _fence_en
     out = _nx.run_tool("run_bash", {"command": f"echo hi > {tmp_path / 'x.txt'}"})
     assert out.startswith("ERROR: write fence:")
     assert not called
+
+
+def test_bash_unresolvable_variable_target_says_so(_fence_env):
+    """A bare variable destination is refused, but the message must say the
+    fence could not RESOLVE it (not that it is outside the project) and name
+    the shapes that pass — models otherwise burn turns on a false belief."""
+    cmd = "python3 -c \"import pathlib\nd = pathlib.Path('s') / 'a'\nd.write_text('1')\""
+    r = _fence.check_bash_write_fence(cmd)
+    assert r.startswith("ERROR: write fence:")
+    assert "cannot resolve" in r and "write_file" in r and "outside every writable root" not in r
+    # a literal outside path keeps the original wording
+    r2 = _fence.check_bash_write_fence("echo hi > /etc/nxfit-probe")
+    assert "outside every writable root" in r2
+    # a literal in-project destination still passes
+    assert _fence.check_bash_write_fence("python3 -c \"open('s/a.json','w').write('1')\"") == ""

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nx"
-version = "0.186.1"
+version = "0.186.2"
 description = "A deliberately tiny coding agent for self-hosted models."
 readme = "README.md"
 license = "MIT"
@@ -46,6 +46,8 @@ pdf = ["pymupdf4llm"]
 nx = "nx:main"
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["evals/fit/results", "build", "dist", ".nx"]
 # --dist loadfile: an entire test module lands on one xdist worker. Arbitrary
 # packing re-exposed cross-file residue during migration (15 flaky failures);
 # per-file packing is deterministic and matches the suite's isolation rules.

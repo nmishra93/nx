@@ -161,7 +161,15 @@ def write_file(path: str, content: str, **_: Any) -> str:
         after_mtime = None
     if after_mtime != before_mtime:
         return f"ERROR: {path} changed on disk while awaiting approval; re-read and retry"
-    _atomic_write(path, content)
+    try:
+        _atomic_write(path, content)
+    except FileNotFoundError:
+        # mkstemp inside _atomic_write fails on the TEMP path, which names the
+        # target nowhere — surface the real cause instead of a confusing
+        # ".nx-tmp-…" string. Parent dirs are intentionally not auto-created
+        # (a typo'd path must fail, not silently create): tell the model.
+        return (f"ERROR: parent directory of {path} does not exist — create it "
+                f"first (run_bash `mkdir -p <parent-dir>`) and retry the write")
     from ._staleness import record_read
     record_read(path)  # our own write is the new freshness anchor
     return f"wrote {len(content)} bytes to {path}" + _size_note(len(content))

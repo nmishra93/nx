@@ -377,3 +377,17 @@ SUBAGENT_IMPLEMENT_SYSTEM = (
     "(finished but deviated from the instruction) | BLOCKED (could not complete "
     "— explain why) | NEEDS_REVIEW (finished but uncertain — say what to check)."
 )
+
+
+# 0.187.1: thinking discipline for hybrid-reasoning main models (qwen3.8-flash-next
+# overthinks open-ended turns: ~1.5K reasoning tokens where 400 reach the same
+# action). Server-side budgets are ignored by the vLLM proxy, so this is prose.
+# Measured on bubbles (5 samples x 4 prompts): -40..75% completion tokens vs none.
+# Rides the orientation note (session-start, inside the pinned prefix).
+THINKING_DISCIPLINE = (
+    "Thinking discipline: keep reasoning proportionate. Routine steps (read, grep, run the test, apply the "
+    "obvious edit) get one or two sentences of thought, then the tool call. Genuine design/debug decisions: "
+    "under ~400 words. Decide, then act: one plan, weigh at most 3 options, no restating the request, no "
+    "second-guessing a settled choice, no 'wait' loops, no edge cases the task did not raise. If a tool call "
+    "would settle the question, make it instead of reasoning about the answer. Final answers lead with the result."
+)

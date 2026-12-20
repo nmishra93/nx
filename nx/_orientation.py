@@ -63,6 +63,9 @@ def _load_orientation_note() -> dict[str, str] | None:
     listing = _ls_head()
     if listing:
         lines.append("Top-level entries:\n" + listing)
+    if _env_int("NX_THINK_NOTE", 1):
+        from ._prompts import THINKING_DISCIPLINE
+        lines.append(THINKING_DISCIPLINE)
     lines.append(
         "Orient with run_bash `ls` (read-only, approval-free for pure reads) "
         "for the full listing if it seems relevant."

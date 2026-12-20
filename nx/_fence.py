@@ -495,7 +495,18 @@ def check_bash_write_fence(command: str) -> str:
                 " dir / shell rc / key material). Ask the user to perform"
                 " this write themselves."
             )
-        if _BASH_VAR_RE.search(raw) or not _under_any(real, roots):
+        if _BASH_VAR_RE.search(raw):
+            # `> .runs/$j.log` in a for-loop is the everyday shape: the DIRECTORY
+            # is literal and in-project, only the final file name is a variable.
+            # A name cannot leave its directory unless it carries a `/`, so judge
+            # the literal parent and let the leaf vary. Any `$` earlier in the path
+            # (`$LOGD/x`, `$P/.runs/x`) still can't be located: refuse.
+            parent, _, leaf = expanded.rpartition("/")
+            if (parent and not _BASH_VAR_RE.search(parent) and _BASH_VAR_RE.search(leaf)
+                    and "/" not in leaf and _under_any(os.path.realpath(parent), roots)):
+                continue
+            outside.append(raw)
+        elif not _under_any(real, roots):
             outside.append(raw)
     if unresolved and not outside:
         # Not "outside the roots": the scanner only saw a NAME (p, dest,
@@ -523,5 +534,8 @@ def check_bash_write_fence(command: str) -> str:
             " Write inside the project, add a root via NX_WRITE_ROOTS (colon-"
             "separated, ~ expands), or set NX_WRITE_FENCE=0 (or"
             " NX_BASH_FENCE=0 for this layer only) to disable the fence."
+            + (" A `$VAR` in the DIRECTORY part cannot be resolved: use a literal in-project"
+               " directory and vary only the file name (`> .runs/$j.log`)."
+               if any(_BASH_VAR_RE.search(o) for o in outside) else "")
         )
     return ""

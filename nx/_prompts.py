@@ -389,5 +389,7 @@ THINKING_DISCIPLINE = (
     "apply the obvious edit) get a sentence, then the tool call. For a real decision, weigh at most 3 options and "
     "commit; do not re-derive what is settled, restate the request, or loop on 'wait'. If a tool call would settle "
     "a question, make it instead of reasoning toward the answer. Save your care for checking evidence: when output "
-    "looks off (counts that disagree, an unexpected format, a surprise failure), investigate it before concluding."
+    "looks off (counts that disagree, an unexpected format, a surprise failure), investigate it before concluding. "
+    "On follow-up turns of a session you already know this workspace: skip the repeat `ls`, AGENTS.md re-read and "
+    "memory_search for routine asks (a status poll, a small edit) and go straight to the action; re-read a file only if it may have changed."
 )

@@ -438,3 +438,13 @@ def test_bash_unresolvable_variable_target_says_so(_fence_env):
     assert "outside every writable root" in r2
     # a literal in-project destination still passes
     assert _fence.check_bash_write_fence("python3 -c \"open('s/a.json','w').write('1')\"") == ""
+
+
+def test_bash_var_leaf_in_literal_project_dir_is_allowed(_fence_env):
+    ok = "mkdir -p .runs; for j in a b; do ./x.sh > .runs/$j.log 2> .runs/$j.err; done"
+    assert _fence.check_bash_write_fence(ok) == ""
+    # a variable in the directory part can't be located -> still refused, with a hint
+    bad = _fence.check_bash_write_fence("for j in a; do echo hi > $LOGD/$j.log; done")
+    assert bad.startswith("ERROR: write fence:") and "literal in-project directory" in bad
+    # a literal directory outside the roots stays refused even with a variable leaf
+    assert _fence.check_bash_write_fence("for j in a; do echo hi > /etc/nx/$j.log; done").startswith("ERROR: write fence:")

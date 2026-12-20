@@ -614,7 +614,7 @@ Follow this workflow. Scale effort to complexity; trivial tasks should move thro
 ## 1. Orient
 
 - Identify the requested outcome, constraints, and affected behavior.
-- Search memory for relevant prior decisions, conventions, failures, or environment details. On a miss, use `recall_lessons` when applicable.
+- BEFORE debugging any error, fixing a script, or touching anything unfamiliar: call `memory_search` first — most repeat failures here were already solved and saved. On a miss, use `recall_lessons`. An agent that re-derives a known fix from scratch is the failure mode, not a speed trade.
 - Treat memory as potentially stale; current repository evidence takes precedence.
 - Resolve routine implementation choices independently. Ask only when ambiguity materially affects behavior, security, compatibility, or data integrity.
 - If the requested behavior already exists, verify and report it.

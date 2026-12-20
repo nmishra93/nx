@@ -1202,6 +1202,16 @@ def _run_model_turn_loop_inner(messages: list[Message], force_final: bool = Fals
         # telemetry never reports a sibling's step.
         from ._logging import set_turn_no
         set_turn_no(steps + 1)
+        if steps and not sub_loop and not force_final:
+            # Working-state ledger (0.188.1): a long heads-down stretch gets a
+            # harness-written "where you are" card (append-only runtime note).
+            try:
+                from ._work_ledger import state_card
+                _card = state_card(messages)
+            except Exception:  # noqa: BLE001
+                _card = None
+            if _card:
+                messages.append({"role": "user", "content": _card})
         _sent_len = len(messages)
         status = _m.model_turn(messages, reasoning_loop_cuts, malformed_stream_cuts,
                             empty_turn_count=empty_turn_cuts,

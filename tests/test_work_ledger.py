@@ -92,3 +92,28 @@ def test_memory_write_speed_bump_once():
     wl.note_result("memory_search", {}, "x")
     assert wl.pre_call("memory_write", {}) is None
     wl.reset()
+
+
+def _long(n_pairs, **kw):
+    msgs = [{"role": "user", "content": "update every config"}]
+    for i in range(1, n_pairs + 1):
+        msgs += [_call(i, "edit_file", path=f"f{i}.py"), _res(i)]
+    return msgs
+
+
+def test_state_card_fires_after_long_stretch_once():
+    msgs = _long(13)
+    card = wl.state_card(msgs)
+    assert card and "update every config" in card and "f1.py" in card and "no check since" in card
+    msgs.append({"role": "user", "content": card})
+    assert wl.state_card(msgs) is None          # just issued
+    msgs += _long(13)[1:]
+    assert wl.state_card(msgs)                  # fires again after another stretch
+
+
+def test_state_card_quiet_when_short_or_stateless(monkeypatch):
+    assert wl.state_card(_long(3)) is None
+    reads = [U] + [x for i in range(1, 20) for x in (_call(i, "read_file", path="a"), _res(i))]
+    assert wl.state_card(reads) is None         # nothing to report
+    monkeypatch.setenv("NX_STATE_CARD", "0")
+    assert wl.state_card(_long(13)) is None

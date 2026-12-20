@@ -234,6 +234,68 @@ def work_ledger_block(head: list[dict[str, Any]], prior_digest: str = "") -> str
 
 
 # --------------------------------------------------------------------------
+# 2b. live state card (drift guard for long autonomous stretches)
+
+_CARD_MARK = "[Runtime note: state card"
+
+
+def _card_every() -> int:
+    try:
+        return max(8, int(os.environ.get("NX_STATE_CARD_EVERY", "24")))
+    except ValueError:
+        return 24
+
+
+def state_card(msgs: list[dict[str, Any]]) -> str | None:
+    """A compact harness-written "where you are" note for a long stretch of
+    autonomous work, or None. Fires when >= NX_STATE_CARD_EVERY messages have
+    passed since the last real user message / previous card AND there is state
+    to report (edits, checks or a todo list). Content is read from the
+    transcript only: the request verbatim (clipped), files edited (with the
+    unverified ones), the last check and its exit code, the todo list. It
+    replaces what a manual persistent TODO file was doing: re-anchoring a model
+    that has been heads-down for a dozen calls. Append-only, so cache-safe;
+    NX_STATE_CARD=0 disables."""
+    if not enabled() or os.environ.get("NX_STATE_CARD", "1").strip() in ("0", "false", "off", ""):
+        return None
+    sc = scan(msgs)
+    last_user = sc["last_user"]
+    if last_user < 0:
+        return None
+    anchor = last_user
+    for i in range(len(msgs) - 1, last_user, -1):
+        m = msgs[i]
+        if isinstance(m, dict) and m.get("role") == "user" and _text(m).startswith(_CARD_MARK):
+            anchor = i
+            break
+    if len(msgs) - anchor < _card_every():
+        return None
+    floor = last_user + 1
+    ed: dict[str, int] = {}
+    for i, p, ok in sc["edits"]:
+        if ok and i >= floor:
+            ed[p] = ed.get(p, 0) + 1
+    cur_checks = [c for c in sc["checks"] if c[0] >= floor]
+    td = sc["todos"] if (sc["todos"] and sc["todo_idx"] >= floor) else None
+    if not (ed or cur_checks or td):
+        return None
+    parts = [f'request: "{_clip(_text(msgs[last_user]), 240)}"']
+    if ed:
+        unv = set(_unverified(sc, floor))
+        parts.append("edited: " + ", ".join(_clip(p, 40) + ("*" if p in unv else "") for p in list(ed)[:8])
+                     + (" (* = no check since)" if unv else ""))
+    if cur_checks:
+        _i, cmd, ex = cur_checks[-1]
+        parts.append(f"last check: `{_clip(cmd, 50)}` → " + ("exit ?" if ex is None else f"exit {ex}"))
+    if td:
+        parts.append("todo: " + "; ".join(
+            {"done": "[x] ", "in_progress": "[~] "}.get(t.get("status"), "[ ] ") + _clip(t.get("text", ""), 40)
+            for t in td[:8]))
+    return (f"{_CARD_MARK} (auto, from the transcript) — " + " | ".join(parts)
+            + ". Continue from the first unfinished step; do not restart or re-read what is listed.]")
+
+
+# --------------------------------------------------------------------------
 # 3. live guards (call-time seam; per-thread, reset per session/task)
 
 _TLS = threading.local()

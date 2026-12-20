@@ -1,0 +1,10 @@
+{
+  "_doc": "qwen-main overthinking A/B: thinking on (server default) vs enable_thinking=false on the main model. Sub-agent glm unchanged. Run: python3 evals/fit/nxfit.py run --configs evals/fit/configs.qwen-think.json --repeats 3 --workers 10 --yes",
+  "configs": [
+    {"name": "think-on", "model": "bubbles:qwen3.8-flash-next",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash"}},
+    {"name": "think-off", "model": "bubbles:qwen3.8-flash-next",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash", "NX_THINKING": "off",
+             "NX_SOURCE_BUBBLES_EXTRA_BODY": "{\"chat_template_kwargs\": {\"enable_thinking\": false}}"}}
+  ]
+}

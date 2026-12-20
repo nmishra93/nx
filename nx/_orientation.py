@@ -55,6 +55,9 @@ def _load_orientation_note() -> dict[str, str] | None:
         return None
     cwd, root = _cwd_and_root()
     lines = [f"Working directory: {cwd}"]
+    from . import _clock
+    if _clock.enabled():
+        lines.append(_clock.now_line())
     if root:
         lines.append(f"Project root: {root}")
     listing = _ls_head()

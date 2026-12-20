@@ -533,6 +533,9 @@ def _repl() -> None:
         print()  # breathing room before the spinner/text starts
         state.messages.append({"role": "user", "content": user if wake
                                else expand_at_mentions(user)})  # str or parts (@image)
+        if not wake:
+            from ._clock import maybe_gap_note
+            maybe_gap_note(state.messages)  # stale wall-clock stamp -> one append-only time note
         _turn_summary: dict = {}
         try:
             st._TURN_ACTIVE = True

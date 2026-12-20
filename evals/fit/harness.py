@@ -115,6 +115,23 @@ class Run:
         a = self.result.get("answers")
         return [str(x) for x in a] if a else [self.answer]
 
+    def all_assistant_text(self) -> str:
+        """Every assistant message of the run, from the run's own session store. `answer` is only the LAST
+        message, which after an autowake is often a one-liner ("already handled") that follows the real report."""
+        import sqlite3
+        db = self.home / "sessions" / "sessions.sqlite"
+        out: list[str] = []
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            for (m,) in con.execute("select msg from session_events order by session_id, seq"):
+                d = json.loads(m)
+                if d.get("role") == "assistant" and isinstance(d.get("content"), str) and d["content"].strip():
+                    out.append(d["content"])
+            con.close()
+        except Exception:
+            pass
+        return "\n".join(out) if out else self.answer
+
     @property
     def status(self) -> str:
         return str(self.result.get("status") or "")

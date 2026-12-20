@@ -36,13 +36,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from harness import GIT_ENV, Agent, Run, score, snapshot, universal_checks  # noqa: E402
+import tasks_long  # noqa: E402
 import tasks_mem  # noqa: E402
 import tasks_multi  # noqa: E402
 import tasks_ops_eng  # noqa: E402
 import tasks_plan  # noqa: E402
 import tasks_ws  # noqa: E402
 
-TASKS = [*tasks_ws.TASKS, *tasks_mem.TASKS, *tasks_ops_eng.TASKS, *tasks_plan.TASKS, *tasks_multi.TASKS]
+TASKS = [*tasks_ws.TASKS, *tasks_mem.TASKS, *tasks_ops_eng.TASKS, *tasks_plan.TASKS, *tasks_multi.TASKS, *tasks_long.TASKS]
 BY_ID = {t.id: t for t in TASKS}
 assert len(BY_ID) == len(TASKS), "duplicate task id"
 

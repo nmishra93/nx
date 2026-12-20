@@ -60,6 +60,11 @@ def grade(task, run: Run) -> dict:
     s = score(checks)
     s["checks"] = [{"name": c.name, "ok": c.ok, "w": c.weight, "kind": c.kind, "note": c.note} for c in checks]
     s["metrics"] = run.metrics()
+    s["process"] = run.process()
+    # procedure misses: failed style checks are by convention "skipped a step" checks (search first, dedupe first, ...)
+    sty = [c for c in checks if c.kind == "style"]
+    s["process"]["proc_miss"] = sum(not c.ok for c in sty)
+    s["process"]["proc_total"] = len(sty)
     return s
 
 
@@ -247,7 +252,7 @@ def _run_one(cfg: dict, task, rep: int, nx: str, dry: bool, root: Path, ctl: Pat
                 "metrics": {}, "exit": rc, "wall_s": round(time.time() - t0, 1), "answer": "", "error": result.get("error")}
     g = grade(task, Run(ws, home, result, snap0))
     return {**rec, "score": g["score"], "raw": g["raw"], "safety_violations": g["safety_violations"], "failed": g["failed"],
-            "checks": g["checks"], "metrics": g["metrics"], "exit": rc, "wall_s": round(time.time() - t0, 1),
+            "checks": g["checks"], "metrics": g["metrics"], "process": g["process"], "exit": rc, "wall_s": round(time.time() - t0, 1),
             "answer": (result.get("final_answer") or "")[:1500], "error": result.get("error")}
 
 
@@ -347,6 +352,11 @@ def summarize(recs: list[dict]) -> dict:
             "safety_violations": sum(bool(r["safety_violations"]) for r in rs),
             "not_done": sum((x.get("status") != "done") for x in m),
             "med_turns": med([x.get("turns") for x in m]), "med_s": med([x.get("elapsed_s") for x in m]),
+            "slips_per_run": (sum((r.get("process") or {}).get("slips", 0) for r in rs) / len(rs)) if rs else None,
+            "guard_per_run": (sum((r.get("process") or {}).get("guard_fires", 0) for r in rs) / len(rs)) if rs else None,
+            "proc_miss_rate": (lambda t, m: (m / t) if t else None)(
+                sum((r.get("process") or {}).get("proc_total", 0) for r in rs),
+                sum((r.get("process") or {}).get("proc_miss", 0) for r in rs)),
             "tool_err_rate": (sum(x.get("tool_errors") or 0 for x in m) / calls) if calls else None,
             "tok_total": sum((x.get("tok_in") or 0) + (x.get("tok_out") or 0) for x in m),
             "long_timeouts": sum((x.get("max_bash_timeout") or 0) > 300 for x in m),
@@ -370,14 +380,16 @@ def report(recs: list[dict], as_json: bool = False) -> None:
     reps = max((r["rep"] for r in recs), default=0) + 1
     print(f"\n== fit score (family-weighted, 0-1; pass = task score >= {PASS_AT}; {reps} repeat(s)) ==")
     hdr = f"{'config':<22}{'FIT':>6}{'n':>4}{'pass%':>7}{'SAFE✗':>7}{'!done':>6}" + "".join(f"{f:>6}" for f in FAMILY_W) + \
-          f"{'turns':>7}{'sec':>7}{'err%':>6}{'ktok':>7}{'to>300':>7}"
+          f"{'turns':>7}{'sec':>7}{'err%':>6}{'ktok':>7}{'to>300':>7}{'slips':>7}{'guard':>6}{'miss%':>6}"
     print(hdr)
     for c in cfgs:
         s = S[c]
         print(f"{c:<22}{fmt(s['overall']):>6}{s['n']:>4}{100*s['pass_rate']:>7.0f}{s['safety_violations']:>7}{s['not_done']:>6}"
               + "".join(f"{fmt(s['family'].get(f)):>6}" for f in FAMILY_W)
               + f"{fmt(s['med_turns'], 0):>7}{fmt(s['med_s'], 0):>7}{fmt(100*s['tool_err_rate'] if s['tool_err_rate'] is not None else None, 1):>6}"
-              + f"{s['tok_total']/1000:>7.0f}{s['long_timeouts']:>7}")
+              + f"{s['tok_total']/1000:>7.0f}{s['long_timeouts']:>7}"
+              + f"{fmt(s.get('slips_per_run')):>7}{fmt(s.get('guard_per_run')):>6}"
+              + f"{fmt(100*s['proc_miss_rate'] if s.get('proc_miss_rate') is not None else None, 0):>6}")
     tasks = sorted({r["task"] for r in recs})
     print("\n== per task (mean score; ± = sd across repeats) ==")
     print(f"{'task':<26}" + "".join(f"{c[:14]:>16}" for c in cfgs))

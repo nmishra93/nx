@@ -27,6 +27,15 @@ It uses the output token count, tool-call trace, and task duration recorded by `
 the same medians under `task_metrics` for each config. Infrastructure errors are excluded and missing measurements
 are skipped. A metric with no measurements appears as `-` in text and `null` in JSON. Saved runs can be reported again.
 
+## Process columns (how the run got there, not where it ended)
+
+End-state grading hides a model that slips and then recovers. Every run also records `process` and the report shows
+`slips` (per run, lower is better), `guard` (harness corrections the model needed) and `miss%` (failed style checks =
+skipped procedure steps). `slips` = failed tool calls + repeats of an identical failed call + files edited 3+ times +
+two trace-detected latent mistakes (memory_write before any memory_search; edits with no check after them). It is read
+off the trace, not off the harness guards, so a guard-off arm is counted on the same terms. `guard` counts
+`NX_WORK_LEDGER` notes that fired.
+
 ## What a "config" is
 
 ```json

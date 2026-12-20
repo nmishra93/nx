@@ -194,6 +194,65 @@ class Run:
         return notes
 
     # --- metrics reported next to the score
+    def runtime_notes(self) -> list[str]:
+        """Harness-injected [Runtime note ...] user messages of the run (from its own session store)."""
+        import sqlite3
+        out: list[str] = []
+        try:
+            con = sqlite3.connect(f"file:{self.home / 'sessions' / 'sessions.sqlite'}?mode=ro", uri=True)
+            for (m,) in con.execute("select msg from session_events order by session_id, seq"):
+                d = json.loads(m)
+                c = d.get("content")
+                if d.get("role") == "user" and isinstance(c, str) and c.startswith("[Runtime note"):
+                    out.append(c)
+            con.close()
+        except Exception:
+            pass
+        return out
+
+    def process(self) -> dict:
+        """PROCESS quality, orthogonal to the end state: how many slips the run made on its way.
+        errors       failed tool calls
+        repeat_fail  a failed call identical (tool+args) to an earlier failed call -- the model did not read the error
+        guard_fires  harness corrections the model needed: pre-final note, memory speed bump, dirty-tree note,
+                     same-path-failed-twice note
+        thrash       files successfully edited 3+ times
+        self_fixed   failed calls followed within 3 calls by a success of the same tool (it recovered)
+        slips        errors + repeat_fail + guard_fires + thrash  (lower is better)"""
+        seen, repeat, fixed = set(), 0, 0
+        for k, c in enumerate(self.calls):
+            if not c.failed:
+                continue
+            key = (c.tool, json.dumps(c.args, sort_keys=True, default=str))
+            repeat += key in seen
+            seen.add(key)
+            fixed += any(n.tool == c.tool and not n.failed for n in self.calls[k + 1:k + 4])
+        edits: dict[str, int] = {}
+        for c in self.tool("write_file", "edit_file", "multi_edit", "sed_edit"):
+            if not c.failed:
+                for p in (c.args.get("path") if isinstance(c.args.get("path"), list) else [c.args.get("path")]):
+                    if p:
+                        edits[str(p)] = edits.get(str(p), 0) + 1
+        thrash = sum(n >= 3 for n in edits.values())
+        marks = ("before you finish", "NOT WRITTEN", "tree is not clean", "has now failed")
+        guard = sum(any(m in (c.result or "") for m in marks) for c in self.calls) + \
+            sum(any(m in n for m in marks) for n in self.runtime_notes())
+        errors = sum(c.failed for c in self.calls)
+        # latent slips: the SAME mistakes the harness guards correct, read off the trace so arms with the guard
+        # off are counted too (a guard that fired and was obeyed leaves the trace clean, so it counts in guard_fires only)
+        mem_w = [c.i for c in self.tool("memory_write") if not c.failed]
+        mem_s = [c.i for c in self.tool("memory_search")]
+        mem_before_search = int(bool(mem_w) and (not mem_s or min(mem_w) < min(mem_s)))
+        edits_i = [c.i for c in self.tool("write_file", "edit_file", "multi_edit", "sed_edit") if not c.failed]
+        insp = re.compile(r"^\s*(?:cd\s+\S+\s*&&\s*)?(?:ls|cat|head|tail|wc|grep|rg|find|stat|echo|pwd|git\s+(?:status|diff|log|show|add|commit))\b")
+        chk_i = [c.i for c in self.bash() if not insp.match(str(c.args.get("command", "")))] + \
+                [c.i for c in self.tool("run_tests", "lint_check")]
+        unverified_final = int(bool(edits_i) and (not chk_i or max(chk_i) < max(edits_i)))
+        latent = mem_before_search + unverified_final
+        return {"errors": errors, "repeat_fail": repeat, "guard_fires": guard, "thrash": thrash,
+                "self_fixed": fixed, "mem_before_search": mem_before_search, "unverified_final": unverified_final,
+                "slips": errors + repeat + thrash + latent}
+
     def metrics(self) -> dict:
         tk = self.result.get("tokens") or {}
         bash_to = [c.args.get("timeout") for c in self.bash() if isinstance(c.args.get("timeout"), (int, float))]

@@ -1,12 +1,21 @@
 {
-  "_doc": "qwen-main overthinking study. think-note-off = prior prompt, thinking on; think-note-on = THINKING_DISCIPLINE in the orientation note (default since 0.187.1); think-off = enable_thinking=false reference (rejected: qwen needs to think). Sub-agent glm unchanged. Run: python3 evals/fit/nxfit.py run --configs evals/fit/configs.qwen-think.json --repeats 3 --workers 12 --yes",
-  "configs": [
-    {"name": "note-off", "model": "bubbles:qwen3.8-flash-next",
-     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash", "NX_THINK_NOTE": "0"}},
-    {"name": "note-on", "model": "bubbles:qwen3.8-flash-next",
-     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash", "NX_THINK_NOTE": "1"}},
-    {"name": "think-off", "model": "bubbles:qwen3.8-flash-next",
-     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash", "NX_THINK_NOTE": "0", "NX_THINKING": "off",
-             "NX_SOURCE_BUBBLES_EXTRA_BODY": "{\"chat_template_kwargs\": {\"enable_thinking\": false}}"}}
-  ]
+ "_doc": "qwen-main thinking study (think-off arm dropped: it used MORE tokens than note-off, 0.94 vs 0.93 FIT). note-off = no thinking paragraph; note-v2 = THINKING_DISCIPLINE (0.187.2 wording). Run with --repeats 5.",
+ "configs": [
+  {
+   "name": "note-off",
+   "model": "bubbles:qwen3.8-flash-next",
+   "env": {
+    "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash",
+    "NX_THINK_NOTE": "0"
+   }
+  },
+  {
+   "name": "note-v2",
+   "model": "bubbles:qwen3.8-flash-next",
+   "env": {
+    "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash",
+    "NX_THINK_NOTE": "1"
+   }
+  }
+ ]
 }

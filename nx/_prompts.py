@@ -385,9 +385,9 @@ SUBAGENT_IMPLEMENT_SYSTEM = (
 # Measured on bubbles (5 samples x 4 prompts): -40..75% completion tokens vs none.
 # Rides the orientation note (session-start, inside the pinned prefix).
 THINKING_DISCIPLINE = (
-    "Thinking discipline: keep reasoning proportionate. Routine steps (read, grep, run the test, apply the "
-    "obvious edit) get one or two sentences of thought, then the tool call. Genuine design/debug decisions: "
-    "under ~400 words. Decide, then act: one plan, weigh at most 3 options, no restating the request, no "
-    "second-guessing a settled choice, no 'wait' loops, no edge cases the task did not raise. If a tool call "
-    "would settle the question, make it instead of reasoning about the answer. Final answers lead with the result."
+    "Thinking discipline: spend thought where it changes the next action. Routine steps (read, grep, run the test, "
+    "apply the obvious edit) get a sentence, then the tool call. For a real decision, weigh at most 3 options and "
+    "commit; do not re-derive what is settled, restate the request, or loop on 'wait'. If a tool call would settle "
+    "a question, make it instead of reasoning toward the answer. Save your care for checking evidence: when output "
+    "looks off (counts that disagree, an unexpected format, a surprise failure), investigate it before concluding."
 )

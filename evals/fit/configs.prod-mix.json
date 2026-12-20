@@ -1,0 +1,11 @@
+{
+  "_doc": "The PRODUCTION mix: glm-5.3-flash as the main session model, qwen3.8-flash-next for sub-agents. NX_SUBAGENT_MODEL_POOL entries are handed out round-robin per spawn_agent; the 'bubbles:<model>' source:model form pins the sub-agent endpoint (a bare name would ride the parent's source). Compare against single-model runs in configs.bubbles.openweight.json to see whether the split helps or hurts. Run: python3 evals/fit/nxfit.py run --configs evals/fit/configs.prod-mix.json --repeats 1 --workers 1 --family ws eng --yes",
+  "configs": [
+    {"name": "prod-glm-main-qwen-sub", "model": "bubbles:glm-5.3-flash",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:qwen3.8-flash-next"}},
+    {"name": "prod-glm-main-glm-sub", "model": "bubbles:glm-5.3-flash",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash"}},
+    {"name": "prod-qwen-main-qwen-sub", "model": "bubbles:qwen3.8-flash-next",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:qwen3.8-flash-next"}}
+  ]
+}

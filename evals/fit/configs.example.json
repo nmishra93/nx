@@ -1,0 +1,13 @@
+{
+  "_doc": "One entry per config to compare. `model` is `source:id` (or a bare id on the active source) and is passed as the per-task `model` of `nx run`, so sub-agents inherit it. `env` is any NX_* knob and applies to that config only (e.g. NX_PTC, NX_REASONING_VISIBLE, NX_PARALLEL_TOOL_CALLS, NX_SUBAGENT_MODEL_POOL). Sources/keys come from your ~/.env; only ids you have actually served should be listed.",
+  "configs": [
+    {"name": "glm-flash",  "model": "bubbles:glm-5.3-flash",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash"}},
+    {"name": "qwen-flash", "model": "bubbles:qwen3.8-flash-next",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:qwen3.8-flash-next"}},
+    {"name": "glm-main+mixed-subagents", "model": "bubbles:glm-5.3-flash",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash,bubbles:qwen3.8-flash-next"}},
+    {"name": "glm-flash+ptc", "model": "bubbles:glm-5.3-flash",
+     "env": {"NX_PTC": "1", "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash"}}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "_doc": "Configs for benchmarking LOCAL open-weight models (llama.cpp / vLLM / LM Studio on this machine) through the `local` source. Set up the source in ~/.env first (see sources.example.env): NX_SOURCES must include `local`, NX_SOURCE_LOCAL_BASE_URL=http://localhost:8080/v1 (or your server), API key sk-noop. `model` is `local:<model-id>` exactly as served by /v1/models (omit NX_SOURCE_LOCAL_MODEL to auto-resolve). One entry per model you want to compare; `env` is per-config only. Local models are slow: use --workers 1 and --repeats 1-2 to start, and prefer --family to scope (e.g. --family ws eng). Copy to configs.local.json (gitignored name not required; keep your real keys out of the committed file — ids only).",
+  "configs": [
+    {"name": "local-qwen35-35b", "model": "local:qwen3.5-35b-a4b",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "local:qwen3.5-35b-a4b", "NX_PTC": "0"}},
+    {"name": "local-qwen35-9b", "model": "local:qwen3.5-9b",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "local:qwen3.5-9b", "NX_PTC": "0"}},
+    {"name": "local-gptoss-20b", "model": "local:gpt-oss-20b",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "local:gpt-oss-20b", "NX_PTC": "0"}},
+    {"name": "local-qwen35-35b+ptc", "model": "local:qwen3.5-35b-a4b",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "local:qwen3.5-35b-a4b", "NX_PTC": "1"}}
+  ]
+}

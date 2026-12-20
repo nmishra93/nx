@@ -1,0 +1,26 @@
+{
+  "_doc": "Configs for benchmarking the OPEN-WEIGHT models served by the `bubbles` gateway (LAN LiteLLM proxy, NX_SOURCE_BUBBLES_* in ~/.env). Model ids are exactly as listed by `curl $NX_SOURCE_BUBBLES_BASE_URL/models` (this proxy's /v1/models lags reality — verify before a long run). `model` is `bubbles:<id>` so `nx run` pins source+model per config; env is per-config only, each run is its own subprocess so nothing leaks. Local weights are slower than glm-5.3-flash: start with --repeats 1 --workers 1 and scope with --family (or --tasks) — e.g. `python3 evals/fit/nxfit.py run --configs evals/fit/configs.bubbles.openweight.json --repeats 1 --workers 1 --family ws eng --yes`. Results land in evals/fit/results/<timestamp>/; compare with `nxfit.py compare A B`.",
+  "configs": [
+    {"name": "bub-glm53-flash", "model": "bubbles:glm-5.3-flash",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash"}},
+    {"name": "bub-glm53", "model": "bubbles:glm-5.3",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3"}},
+    {"name": "bub-qwen38-27b", "model": "bubbles:qwen3.8-27b",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:qwen3.8-27b"}},
+    {"name": "bub-qwen38-flash", "model": "bubbles:qwen3.8-flash-next",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:qwen3.8-flash-next"}},
+    {"name": "bub-deepseek-v4-pro", "model": "bubbles:deepseek-v4-pro-0813",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:deepseek-v4-pro-0813"},
+     "_note": "preflight 400 Invalid model name on 2026-12-18; bubbles /v1/models lists it but it is not actually served. Re-verify or drop."},
+    {"name": "bub-kimi-k31-pro", "model": "bubbles:kimi-k3.1-pro",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:kimi-k3.1-pro"}},
+    {"name": "bub-mistral-large4", "model": "bubbles:mistral-large-4",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:mistral-large-4"}},
+    {"name": "bub-mimo-v26-pro", "model": "bubbles:mimo-v2.6-pro-mopd",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:mimo-v2.6-pro-mopd"}},
+    {"name": "bub-glm53+ptc", "model": "bubbles:glm-5.3",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3", "NX_PTC": "1"}},
+    {"name": "bub-qwen38-27b+ptc", "model": "bubbles:qwen3.8-27b",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:qwen3.8-27b", "NX_PTC": "1"}}
+  ]
+}

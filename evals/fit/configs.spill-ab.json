@@ -1,0 +1,30 @@
+{
+  "_doc": "Spill-chase A/B: which tool-output cap set avoids the overflow-path chase? Both are the validated frugal qwen-main block (no reasoning budget). 'usercaps' = NX_READ_FILE_LINES=25000 (no ceiling), TOOL_RESULT_CHARS=50000, spill floor 0 (spill disabled); 'midcaps' = window 400/ceiling 4000, TOOL_RESULT_CHARS=50000 kept, spill at arrival (floor=cap), echo 800. Graded partly by ops_spill_chase (a fail count answerable from the spill echo; chasing the stub path is a style penalty). Run: python3 evals/fit/nxfit.py run --configs evals/fit/configs.spill-ab.json --repeats 1 --workers 2 --yes",
+  "configs": [
+    {"name": "qwen-glm-usercaps", "model": "bubbles:qwen3.8-flash-next",
+     "env": {
+       "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash",
+       "NX_AUTOCOMPRESS_PERCENT": "70",
+       "NX_COMPRESS_SOURCE": "bubbles", "NX_COMPRESS_MODEL": "glm-5.3-flash",
+       "NX_COMPRESS_SUMMARY_TOKENS": "4096",
+       "NX_ASYNC_COMPRESS": "1",
+       "NX_DELEGATION_NUDGE_READS": "3",
+       "NX_MAX_MODEL_TURNS": "60",
+       "NX_READ_FILE_LINES": "25000",
+       "NX_TOOL_RESULT_CHARS": "50000", "NX_TOOL_RESULT_SPILL_MIN_CHARS": "0"
+     }},
+    {"name": "qwen-glm-midcaps", "model": "bubbles:qwen3.8-flash-next",
+     "env": {
+       "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash",
+       "NX_AUTOCOMPRESS_PERCENT": "70",
+       "NX_COMPRESS_SOURCE": "bubbles", "NX_COMPRESS_MODEL": "glm-5.3-flash",
+       "NX_COMPRESS_SUMMARY_TOKENS": "4096",
+       "NX_ASYNC_COMPRESS": "1",
+       "NX_DELEGATION_NUDGE_READS": "3",
+       "NX_MAX_MODEL_TURNS": "60",
+       "NX_READ_FILE_LINES": "400", "NX_READ_FILE_MAX_LINES": "4000",
+       "NX_TOOL_RESULT_CHARS": "50000", "NX_TOOL_RESULT_SPILL_MIN_CHARS": "50000",
+       "NX_OVERFLOW_ECHO_CHARS": "800"
+     }}
+  ]
+}

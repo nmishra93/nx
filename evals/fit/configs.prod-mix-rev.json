@@ -1,0 +1,11 @@
+{
+  "_doc": "Reversed production mix: qwen3.8-flash-next as the main session model, glm-5.3-flash for sub-agents. Run: python3 evals/fit/nxfit.py run --configs evals/fit/configs.prod-mix-rev.json --repeats 1 --workers 2 --yes. Compare against configs.prod-mix.json results (results/20261218-114214).",
+  "configs": [
+    {"name": "prod-qwen-main-glm-sub", "model": "bubbles:qwen3.8-flash-next",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash"}},
+    {"name": "prod-qwen-main-qwen-sub", "model": "bubbles:qwen3.8-flash-next",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:qwen3.8-flash-next"}},
+    {"name": "prod-glm-main-qwen-sub", "model": "bubbles:glm-5.3-flash",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:qwen3.8-flash-next"}}
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "_doc": "A/B: is the frugal block's win carried by NX_REASONING_BUDGET or by the delegation/reading/turn discipline? Both configs = the validated frugal block; b keeps the 2048 reasoning-token cap, nobudget drops it (overthinking countered by turn caps, delegation nudges, read/output caps instead). Run: python3 evals/fit/nxfit.py run --configs evals/fit/configs.frugal-ab.json --repeats 1 --workers 2 --yes",
+  "configs": [
+    {"name": "frugal-with-budget", "model": "bubbles:qwen3.8-flash-next",
+     "env": {
+       "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash",
+       "NX_AUTOCOMPRESS_PERCENT": "70",
+       "NX_COMPRESS_SOURCE": "bubbles", "NX_COMPRESS_MODEL": "glm-5.3-flash",
+       "NX_COMPRESS_SUMMARY_TOKENS": "4096",
+       "NX_ASYNC_COMPRESS": "1",
+       "NX_DELEGATION_NUDGE_READS": "3",
+       "NX_MAX_MODEL_TURNS": "60",
+       "NX_REASONING_BUDGET": "2048",
+       "NX_TOOL_RESULT_CHARS": "20000", "NX_TOOL_RESULT_SPILL_MIN_CHARS": "20000",
+       "NX_OVERFLOW_ECHO_CHARS": "1000",
+       "NX_READ_FILE_LINES": "120", "NX_READ_FILE_MAX_LINES": "400",
+       "NX_TOOL_FLOOR_SLIM": "1",
+       "NX_PTC": "1",
+       "NX_REDUCER": "1", "NX_REDUCER_SOURCE": "bubbles", "NX_REDUCER_MODEL": "glm-5.3-flash"
+     }},
+    {"name": "frugal-nobudget", "model": "bubbles:qwen3.8-flash-next",
+     "env": {
+       "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash",
+       "NX_AUTOCOMPRESS_PERCENT": "70",
+       "NX_COMPRESS_SOURCE": "bubbles", "NX_COMPRESS_MODEL": "glm-5.3-flash",
+       "NX_COMPRESS_SUMMARY_TOKENS": "4096",
+       "NX_ASYNC_COMPRESS": "1",
+       "NX_DELEGATION_NUDGE_READS": "3",
+       "NX_MAX_MODEL_TURNS": "60",
+       "NX_TOOL_RESULT_CHARS": "20000", "NX_TOOL_RESULT_SPILL_MIN_CHARS": "20000",
+       "NX_OVERFLOW_ECHO_CHARS": "1000",
+       "NX_READ_FILE_LINES": "120", "NX_READ_FILE_MAX_LINES": "400",
+       "NX_TOOL_FLOOR_SLIM": "1",
+       "NX_PTC": "1",
+       "NX_REDUCER": "1", "NX_REDUCER_SOURCE": "bubbles", "NX_REDUCER_MODEL": "glm-5.3-flash"
+     }}
+  ]
+}

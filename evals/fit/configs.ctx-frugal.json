@@ -1,0 +1,24 @@
+{
+  "_doc": "Context-frugal qwen-main architecture test: same prod-qwen-main-glm-sub config, one plain and one with the context-hygiene env block (early autocompress at 70% routed to glm, delegation nudges at 3 reads, tool-result/read caps, turn caps, reducer; NO reasoning-token cap — behavioral counters only, validated 0.91 vs 0.84 with the budget). If the tuned variant scores the same or better with fewer ktok/turns, the knobs are production-safe. Run: python3 evals/fit/nxfit.py run --configs evals/fit/configs.ctx-frugal.json --repeats 1 --workers 2 --yes",
+  "configs": [
+    {"name": "qwen-main-glm-sub-plain", "model": "bubbles:qwen3.8-flash-next",
+     "env": {"NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash"}},
+    {"name": "qwen-main-glm-sub-frugal", "model": "bubbles:qwen3.8-flash-next",
+     "env": {
+       "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash",
+       "NX_AUTOCOMPRESS_PERCENT": "70",
+       "NX_COMPRESS_SOURCE": "bubbles", "NX_COMPRESS_MODEL": "glm-5.3-flash",
+       "NX_COMPRESS_SUMMARY_TOKENS": "4096",
+       "NX_ASYNC_COMPRESS": "1",
+       "NX_DELEGATION_NUDGE_READS": "3",
+       "NX_SUBAGENT_DEFAULT_TURNS": "40",
+       "NX_MAX_MODEL_TURNS": "60",
+       "NX_TOOL_RESULT_CHARS": "50000", "NX_TOOL_RESULT_SPILL_MIN_CHARS": "50000",
+       "NX_OVERFLOW_ECHO_CHARS": "800",
+       "NX_READ_FILE_LINES": "25000",
+       "NX_TOOL_FLOOR_SLIM": "1",
+       "NX_PTC": "1",
+       "NX_REDUCER": "1", "NX_REDUCER_SOURCE": "bubbles", "NX_REDUCER_MODEL": "glm-5.3-flash"
+     }}
+  ]
+}

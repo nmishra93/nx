@@ -10,3 +10,6 @@ logs/
 tests/perf/.nx-*/
 bench_res/
 nx_talk.html
+
+# nxfit eval run artifacts (fixtures + raw traces)
+evals/fit/results/

@@ -117,6 +117,13 @@ DIGEST_USER_LOG_HEADER = ("--- USER TURN LOG (verbatim, harness-generated; "
 DIGEST_DELEGATION_LOG_HEADER = ("--- DELEGATED WORK LOG (verbatim, "
                                 "harness-generated; do not restate) ---")
 
+# Header of the working-state ledger (0.188.0): files edited, checks run and
+# their exit codes, edits no check followed, the todo list at fold time — facts
+# the harness reads out of the folded region (nx/_work_ledger.py) because a
+# model-written digest blurs exactly these.
+DIGEST_WORK_LOG_HEADER = ("--- WORK LOG (verbatim, harness-generated; "
+                          "do not restate) ---")
+
 COMPRESS_DIGEST_PROMPT = (
     "You write the handoff digest that replaces the earlier part of a coding-"
     "agent session after context compression. The next turn sees ONLY this "

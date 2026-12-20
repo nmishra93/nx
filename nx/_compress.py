@@ -889,10 +889,18 @@ def compress(
     ledger = delegation_ledger_block(head, prior_summary.get("content") or ""
                                      if prior_summary is not None else "")
     body = summary
+    try:
+        from ._work_ledger import work_ledger_block
+        work = work_ledger_block(head, prior_summary.get("content") or ""
+                                 if prior_summary is not None else "")
+    except Exception:  # noqa: BLE001 — a ledger miss must never fail a fold
+        work = ""
     if log:
         body = f"{body}\n\n{log}"
     if ledger:
         body = f"{body}\n\n{ledger}"
+    if work:
+        body = f"{body}\n\n{work}"
     if prior_summary is not None:
         # 2.4b — append-only reuse: the fresh digest extends the existing
         # summary turn instead of replacing it. The message's earlier bytes

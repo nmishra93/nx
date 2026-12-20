@@ -1278,6 +1278,20 @@ def _run_model_turn_loop_inner(messages: list[Message], force_final: bool = Fals
                         cprint(f"{DIM}  ▸ agent {_steer_agent} steered — continuing{RESET}")
                 steps += 1
                 continue
+            if not sub_loop and not was_forced and steps + 1 < max_turns:
+                # Working-state ledger (0.188.0): the model is about to stop —
+                # if this turn edited files with no check after them (or left
+                # a failing check / open todos), give it ONE note to fix that
+                # inside the turn instead of on the user's next one.
+                try:
+                    from ._work_ledger import pre_final_note, final_note_message
+                    _pf = pre_final_note(messages)
+                except Exception:  # noqa: BLE001
+                    _pf = None
+                if _pf:
+                    messages.append({"role": "user", "content": final_note_message(_pf)})
+                    steps += 1
+                    continue
             if not _subagent_active() and not _batch_active():
                 # Only the parent loop fires NX_VERIFY_CMD — concurrent
                 # sub-agents or batch-task threads hitting this line together

@@ -601,7 +601,9 @@ def run_tool(name: str, args: dict[str, Any]) -> str | list:
     _u_t0 = time.perf_counter()  # v1 usage metrics: duration of the body only
     _u_exc = ""  # exception class name when the fold below fires
     try:
-        result = fn(**args)
+        from . import _work_ledger
+        _held = _work_ledger.pre_call(name, args) if not _subagent_active() else None
+        result = _held if _held is not None else fn(**args)
     except _EscToChat:
         # Close the tool box before propagating so it isn't left visually open.
         if not quiet and not buffered:
@@ -676,6 +678,15 @@ def run_tool(name: str, args: dict[str, Any]) -> str | list:
                 pass  # verification is best-effort — never fail the edit
             if checked:
                 result = f"{result}\n{problem or os.path.basename(vp) + ' — py_compile OK'}"
+    # Working-state ledger live guard (0.188.0): a note on the result when the
+    # call just left a known mess (dirty tree after a commit). Best-effort.
+    if isinstance(result, str) and not _subagent_active():
+        try:
+            _wl_note = _work_ledger.note_result(name, args, result)
+            if _wl_note:
+                result = f"{result}\n{_wl_note}"
+        except Exception:  # noqa: BLE001
+            pass
     # Evidence-Preserving Reducer (0.67.0, SoL-Pi port): large diagnostic
     # outputs (build/test) can be replaced by a verified receipt — every
     # quoted line checked byte-for-byte against the on-disk archive; any

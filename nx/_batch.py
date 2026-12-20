@@ -938,6 +938,11 @@ def _batch_start_messages(task: dict[str, Any], session_id: str) -> list[dict[st
                 return resumed_messages(data)
         except Exception:  # noqa: BLE001 — fall back to a fresh start
             pass
+    try:
+        from ._work_ledger import reset as _wl_reset
+        _wl_reset()  # a fresh conversation starts with fresh live-guard state
+    except Exception:  # noqa: BLE001
+        pass
     return _m._initial_messages()
 
 

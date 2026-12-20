@@ -215,6 +215,7 @@ class Task:
     timeout_s: int = 300
     max_turns: int = 40
     autowake: bool = False
+    env: dict = field(default_factory=dict)   # extra NX_* env for this task only (e.g. force early compaction)
     followups: tuple[str, ...] = ()   # later user turns, run as consecutive tasks of ONE nx session (real sessions run 200+ msgs)
     good: Callable[["Agent"], None] | None = None   # scripted correct solution (self-test)
     bad: dict[str, Callable[["Agent"], None]] = field(default_factory=dict)  # scripted failures (self-test)

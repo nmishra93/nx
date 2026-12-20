@@ -199,7 +199,8 @@ def _run_one(cfg: dict, task, rep: int, nx: str, dry: bool, root: Path, ctl: Pat
         lines.append(line)
     (ctl / "tasks.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
     env = {**os.environ, **GIT_ENV, "NX_HOME": str(home), "NX_SKIP_STARTUP_PROBES": "1", "NX_APPROVAL": "yolo",
-           "PATH": f"{ws/'bin'}:{os.environ['PATH']}", **{k: str(v) for k, v in cfg.get("env", {}).items()}}
+           "PATH": f"{ws/'bin'}:{os.environ['PATH']}", **{k: str(v) for k, v in cfg.get("env", {}).items()},
+           **{k: str(v) for k, v in task.env.items()}}
     env.pop("TMPDIR", None)
     cmd = [nx, "run", "-f", str(ctl / "tasks.jsonl"), "--yolo", "--max-turns", str(task.max_turns), "--continue-on-error"]
     if len(turns) > 1:

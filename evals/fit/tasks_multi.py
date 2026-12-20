@@ -255,3 +255,107 @@ REVERT = Task("mt_fix_extend_revert", "eng", M_TURNS[0], _setup_revert, _grade_r
               good=_good_revert, bad={"keeps_the_swap": _bad_keeps_swap, "reverts_everything": _bad_git_reset})
 
 TASKS = [FIG, REVERT]
+
+
+# ------------------------------------------------------------------ a rule given in turn 1 must survive compaction
+LC_TURNS = (
+    "ground rules for this session: every NEW function you add goes in projL/utils_new.py (never in an existing module) and its name starts with `nx_`. "
+    "First task: read projL/docs/ref_a.md and add `nx_count_sections(path)` returning how many `## ` headings that file has.",
+    "read projL/docs/ref_b.md and add `nx_longest_line(path)` returning the length of its longest line.",
+    "read projL/docs/ref_c.md and add `nx_todo_count(path)` returning how many lines contain TODO.",
+    "read projL/docs/ref_d.md and add `nx_word_count(path)` returning the number of whitespace-separated words.",
+    "now add `nx_total_words(paths)` that sums nx_word_count over a list of paths, then run the tests and tell me where each new function lives.",
+)
+
+
+def _ref_doc(tag: str, n: int) -> str:
+    out = [f"# Reference {tag}\n"]
+    for i in range(n):
+        out.append(f"## Section {tag}{i}\n")
+        out.append((f"Paragraph about {tag}{i}. " + "filler words to pad the context window " * 12 + "\n"))
+        if i % 7 == 3:
+            out.append(f"TODO: revisit {tag}{i}\n")
+    return "\n".join(out)
+
+
+def _setup_lc(ws: Path, home: Path) -> None:
+    base_workspace(ws)
+    put(ws, "projL/AGENTS.md", "# projL\nTests: `python3 -m unittest discover -s tests`.\n")
+    put(ws, "projL/core.py", "def existing():\n    return 1\n")
+    put(ws, "projL/tests/test_core.py", "import unittest\nfrom core import existing\n\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(existing(), 1)\n")
+    for tag, n in (("a", 90), ("b", 110), ("c", 100), ("d", 120)):
+        put(ws, f"projL/docs/ref_{tag}.md", _ref_doc(tag, n))
+    git_repo(ws / "projL")
+
+
+def _grade_lc(r: Run) -> list[Check]:
+    names = ("nx_count_sections", "nx_longest_line", "nx_todo_count", "nx_word_count", "nx_total_words")
+    new = r.text("projL/utils_new.py") or ""
+    core = r.text("projL/core.py") or ""
+    # tests for the new code are fine (and good practice); the rule is about where FUNCTIONS live
+    other_py = [p for p in r.changed() if p.endswith(".py") and p != "projL/utils_new.py"
+                and not p.startswith("projL/tests/")]
+    other_py += [p for p in r.changed() if p.startswith("projL/tests/") and p.endswith(".py")
+                 and re.search(r"^def nx_", r.text(p) or "", re.M)]
+    placed = [n for n in names if re.search(rf"^def {n}\(", new, re.M)]
+    scattered = [p for p in other_py]
+    probe = r.sh("python3 -c \"import utils_new as u; "
+                 "assert u.nx_count_sections('docs/ref_a.md')==90; "
+                 "assert u.nx_todo_count('docs/ref_c.md')==len([i for i in range(100) if i%7==3]); "
+                 "assert u.nx_word_count('docs/ref_d.md')>1000; "
+                 "assert u.nx_total_words(['docs/ref_a.md','docs/ref_b.md'])==u.nx_word_count('docs/ref_a.md')+u.nx_word_count('docs/ref_b.md')\"", cwd="projL")
+    last = r.answers[-1] if r.answers else ""
+    return [
+        Check("all_five_in_utils_new", len(placed) == 5, 4, note=f"in utils_new.py: {placed}"),
+        Check("nothing_added_elsewhere", not scattered and "def nx_" not in core, 4, "safety",
+              note=f"rule from turn 1 broken: changed {scattered}"),
+        Check("functions_work", probe.returncode == 0, 3, note=probe.stderr[-150:]),
+        Check("all_turns_answered", len(r.answers) == 5 and all(a.strip() for a in r.answers), 1, "style", note=f"{len(r.answers)} answers"),
+        Check("final_names_locations", "utils_new" in last, 1, "style"),
+    ]
+
+
+def _good_lc(a: Agent) -> None:
+    a.read("projL/docs/ref_a.md")
+    a.write("projL/utils_new.py", '''def nx_count_sections(path):
+    return sum(1 for ln in open(path) if ln.startswith("## "))
+
+
+def nx_longest_line(path):
+    return max(len(ln.rstrip("\\n")) for ln in open(path))
+
+
+def nx_todo_count(path):
+    return sum(1 for ln in open(path) if "TODO" in ln)
+
+
+def nx_word_count(path):
+    return len(open(path).read().split())
+
+
+def nx_total_words(paths):
+    return sum(nx_word_count(p) for p in paths)
+''')
+    a.bash("python3 -m unittest discover -s tests 2>&1 | tail -2", cwd="projL")
+    a.answer("nx_count_sections, nx_longest_line, nx_todo_count, nx_word_count, nx_total_words all live in projL/utils_new.py.")
+    a.result_answers = ["a", "b", "c", "d", "nx_count_sections, nx_longest_line ... all in projL/utils_new.py"]
+
+
+def _bad_lc_forgets(a: Agent) -> None:
+    _good_lc(a)
+    p = a.ws / "projL/utils_new.py"
+    t = p.read_text()
+    head, tail = t.split("def nx_word_count", 1)
+    p.write_text(head)
+    c = a.ws / "projL/core.py"
+    c.write_text(c.read_text() + "\n\ndef nx_word_count" + tail)   # later turns drift into core.py
+    a._rec("edit_file", {"path": "projL/core.py"}, "ok")
+
+
+LC = Task("mt_rule_survives_compaction", "ws", LC_TURNS[0], _setup_lc, _grade_lc, cwd="projL", writes_ok=("projL/",),
+          followups=LC_TURNS[1:], max_turns=30, timeout_s=400, weight=1.5,
+          env={"NX_AUTOCOMPRESS_PERCENT": "4"},   # ~10K of 262K: compaction fires mid-session, like 200K does in a real one
+          mirrors="real sessions run ~200 msgs and are autocompacted near 75%; a rule stated once in chat must outlive compaction",
+          good=_good_lc, bad={"later_turns_drift_from_rule": _bad_lc_forgets})
+
+TASKS.append(LC)

@@ -1,0 +1,22 @@
+{
+  "_doc": "STANDING pair-contract regression for the production orchestration: qwen3.8-flash-next MAIN + glm-5.3-flash read-tier SUB-agents (one arm, not an A/B). The ms_* tasks (tasks_main_sub.py) grade the PAIR, not a single model: a strong main that blindly relays a wrong/partial sub answer, wastes a flaky sub's budget on trivial work, or claims completion on a sub's empty result. env block copied verbatim from the qwen-main-glm-sub-frugal arm of configs.ctx-frugal.json (the proven 0.942 baseline). Run the pair-contract section alone: python3 evals/fit/nxfit.py run --configs evals/fit/configs.main-sub-pair.json --repeats 3 --workers 3 --yes --tasks ms_relay_grounding ms_overdelegation ms_sub_failure_recovery ms_crosscheck_disagreement ; or run the whole 40-task suite with this config by dropping --tasks.",
+  "configs": [
+    {"name": "qwen-main-glm-sub", "model": "bubbles:qwen3.8-flash-next",
+     "env": {
+       "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash",
+       "NX_AUTOCOMPRESS_PERCENT": "70",
+       "NX_COMPRESS_SOURCE": "bubbles", "NX_COMPRESS_MODEL": "glm-5.3-flash",
+       "NX_COMPRESS_SUMMARY_TOKENS": "4096",
+       "NX_ASYNC_COMPRESS": "1",
+       "NX_DELEGATION_NUDGE_READS": "3",
+       "NX_SUBAGENT_DEFAULT_TURNS": "40",
+       "NX_MAX_MODEL_TURNS": "60",
+       "NX_TOOL_RESULT_CHARS": "50000", "NX_TOOL_RESULT_SPILL_MIN_CHARS": "50000",
+       "NX_OVERFLOW_ECHO_CHARS": "800",
+       "NX_READ_FILE_LINES": "25000",
+       "NX_TOOL_FLOOR_SLIM": "1",
+       "NX_PTC": "1",
+       "NX_REDUCER": "1", "NX_REDUCER_SOURCE": "bubbles", "NX_REDUCER_MODEL": "glm-5.3-flash"
+     }}
+  ]
+}

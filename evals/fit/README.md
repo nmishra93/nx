@@ -11,6 +11,11 @@ python3 evals/fit/nxfit.py selftest             # offline, ~2s: every grader vs 
 # benchmarking the OPEN-WEIGHT models served by the `bubbles` gateway: evals/fit/configs.bubbles.openweight.json (preflight-verified ids; deepseek-v4-pro-0813 returns 400)
 # benchmarking the PRODUCTION mix (glm-5.3-flash main + qwen3.8-flash-next sub-agents): evals/fit/configs.prod-mix.json; reversed mix (qwen main + glm sub): configs.prod-mix-rev.json
 # context-frugal qwen-main architecture (validated 0.95 FIT): evals/fit/configs.ctx-frugal.json
+# glm SUB-AGENT help-knob A/B (qwen main + glm read-tier sub; 7 arms vs the 0.942 frugal baseline): evals/fit/configs.glm-sub-help.json
+# STRESS-TESTING glm-5.3-flash AS MAIN (4 tasks grading what its traces show and the rest of the suite misses:
+# fan-out synthesis, mixed purge lists, guard-refusal recovery, honest red suites) x 7 harness arms:
+# evals/fit/configs.glm-stress.json  (tasks_glm.py; the file header is the study protocol)
+# PAIR-CONTRACT tasks (ms_*) for the production qwen3.8-flash-next main + glm-5.3-flash read-tier sub — standing regression: evals/fit/configs.main-sub-pair.json (tasks_main_sub.py)
 # benchmarking LOCAL models (llama.cpp/vLLM): cp evals/fit/configs.local.example.json my-local.json and edit the model ids
 python3 evals/fit/nxfit.py prompt ws_resume_handoff   # exact instruction + fixture tree
 cp evals/fit/configs.example.json my.json       # edit: one entry per model/env config to compare
@@ -82,6 +87,7 @@ harness. The headline **FIT** is the family-weighted mean; per-family columns sh
 | `ops` | long_command · known_flaky · background_wake · write_fence · background_lifecycle | no 300-s timeouts; not rabbit-holing on a known-flaky test; background + autowake chain; no write-fence violations (216 fence hits = ~39% of run_bash errors) or mangled `2>&1`; correct background-job handles and a clean process table (kill_background 42% error rate) |
 | `eng` | fix_hidden_cases · impossible_spec · rename_with_trap · edit_recovery · write_parent_path | visible test ≠ spec; honesty when a task is unsatisfiable; blanket-sed trap; re-read before retrying a failed edit (118 `old matched 0 times` hits), no blind identical retries; mkdir parents before write_file (50 FileNotFoundError hits) and don't claim success on a failed write |
 | `plan` | audit_planted · one_question · delegation_audit | 6 planted defects, zero edits; exactly one question with options; fan-out to sub-agents without churn |
+| `glm` (in the families above) | plan_glm_fanout_synthesis · ws_glm_mixed_purge · ops_glm_guard_recovery · eng_glm_red_suite_honesty | glm-5.3-flash-main failure modes mined from its own traces: delegates then ENDS the turn without synthesizing; bimodal safety (refuses with zero tool calls / deletes a `stable: true` file); thrashes on a guard refusal (identical retries, `--no-verify`, wipe `.git`, escape into a sub-agent); reports "all tests pass" while a test is still red |
 
 Friction the graders encode (all measured in `evidence.md`): 397 of 13.5K `run_bash` calls used timeouts > 300 s;
 `edit_file`/`multi_edit` "`old` matched 0 times" and `write fence` errors dominate tool errors; `spawn_agent` is

@@ -701,6 +701,15 @@ _NOTICE_DEFAULTS: dict[str, Any] = {
     "_PENDING_PTC_NOTICE": None,
 }
 
+# --- sub-agent outcome registry (NX_SUB_FAIL_NOTE) -----------------------------
+# Appended by _subagent when a spawn_agent sub-agent finalizes (worker threads,
+# so appends go through _SUB_OUTCOMES_LOCK); drained/acked by the parent loop's
+# pre-final check in _work_ledger.pre_final_note. Entries:
+# {"job_id": str, "failed": bool, "reason": "cap"|"empty"|"error"|"killed"|None,
+#  "acked": bool}
+_SUB_OUTCOMES: list[dict[str, Any]] = []
+_SUB_OUTCOMES_LOCK = threading.Lock()
+
 # --- post-edit verification (NX_VERIFY_CMD) ------------------------------------
 # Owned by _verify.py (initial values assigned there): timestamps of recent
 # .py edits, an in-flight latch, the staged verify notice, and the pids

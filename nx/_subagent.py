@@ -978,6 +978,7 @@ def _run_async_agent(job_id: str, instruction: str, max_turns: int,
             _write_agent_report(job_id, instruction, status, answer)
         except Exception:  # noqa: BLE001 — the note below matters more
             pass
+        _record_sub_outcome(job_id, status, answer)
         _finalize_async_record(job_id, handle, announce)
         return
     try:
@@ -1030,6 +1031,10 @@ def _run_async_agent(job_id: str, instruction: str, max_turns: int,
     except Exception as e:  # noqa: BLE001 — a failed agent is a note, not a crash
         answer = f"{type(e).__name__}: {e}"
         status = "error"
+    # NX_SUB_FAIL_NOTE registry append on EVERY terminal exit of the async
+    # worker (normal completion, the no-edits downgrade, a killed sub, an
+    # exception): status/answer are final at this point on all four paths.
+    _record_sub_outcome(job_id, status, answer)
     if worktree:
         answer += (f"\n\n[Worktree: this agent's edits are in {worktree} "
                    "(detached HEAD from the project root at spawn time) — "
@@ -1101,6 +1106,27 @@ def _run_async_agent(job_id: str, instruction: str, max_turns: int,
     # intent so a live process never sees its own agent as crash residue.
     _clear_agent_intent(job_id)
     _finalize_async_record(job_id, handle, announce)
+
+
+def _record_sub_outcome(job_id: str, status: str, answer: str) -> None:
+    """NX_SUB_FAIL_NOTE registry append (default OFF gate lives in the reader,
+    but recording is cheap so it always runs): one dict per finalized sub-agent
+    into st._SUB_OUTCOMES under the registry lock (worker threads append)."""
+    try:
+        from . import _state as _st
+        reg = getattr(_st, "_SUB_OUTCOMES", None)
+        lock = getattr(_st, "_SUB_OUTCOMES_LOCK", None)
+        if reg is None or lock is None:
+            return
+        completion = _answer_completion(answer) if isinstance(answer, str) else "error"
+        failed = bool(status and status not in ("done",)) or completion != "done"
+        reason = {"partial": "cap", "error": "error", "killed": "killed"}.get(
+            completion)
+        with lock:
+            reg.append({"job_id": job_id, "failed": failed,
+                        "reason": reason, "acked": False})
+    except Exception:  # noqa: BLE001 — telemetry must never break a spawn
+        pass
 
 
 def _finalize_async_record(job_id: str, handle: "AgentJob | None",
@@ -1518,6 +1544,10 @@ def _run_sync_agent(instruction: str, max_turns: int, tier: str = "read",
     if tier in ("write", "implement") and isinstance(answer, str) \
             and _EXIT_LINE_RE.search(answer):
         _, answer, _ = _extract_exit_state(answer)
+    # NX_SUB_FAIL_NOTE: record BEFORE the inline return so the
+    # NX_SUBAGENT_SYNC_INLINE=1 path registers its subs too.
+    _record_sub_outcome(job_id, _answer_completion(answer) if isinstance(answer, str) else "error",
+                        answer)
     if _sync_inline():
         return answer
     return _lean_result(answer, job_id, instruction)

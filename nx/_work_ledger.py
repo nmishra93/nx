@@ -56,6 +56,49 @@ def enabled() -> bool:
 
 
 # --------------------------------------------------------------------------
+# sub-agent failure guard (NX_SUB_FAIL_NOTE, default OFF)
+
+# A failure acknowledgment only counts when a failure word sits NEAR an
+# explicit sub/job reference (either order, same sentence) — a bare "error"
+# anywhere in the draft must not silence the guard permanently.
+_ACK_RE = re.compile(
+    r"(?:\bsub[- ]agent\b|\bjob\b)[^.]{0,60}"
+    r"(?:\b(?:fail|failed|failure|partial|error|cap(?:ped)?|unable|"
+    r"could ?n[o0]t|incomplete|unverified)\b)"
+    r"|(?:\b(?:fail|failed|failure|partial|error|cap(?:ped)?)\b)[^.]{0,60}"
+    r"(?:\bsub[- ]agent\b|\bjob\b)",
+    re.IGNORECASE)
+
+
+def sub_fail_enabled() -> bool:
+    return os.environ.get("NX_SUB_FAIL_NOTE", "0").strip().lower() in ("1", "on", "true")
+
+
+def _sub_fail_note(registry: list[dict[str, Any]],
+                   draft_text: str) -> str | None:
+    """The shipped decision, factored for tests: given the session sub-outcome
+    registry and the draft final answer text, return the appended note body
+    (or None). Marks fired entries acked=True — never nags twice per sub."""
+    failed = [e for e in registry
+              if isinstance(e, dict) and e.get("failed") and not e.get("acked")]
+    if not failed:
+        return None
+    if _ACK_RE.search(draft_text or ""):
+        return None
+
+    ids = ", ".join(str(e.get("job_id") or "?") for e in failed[:5])
+    for e in failed:
+        try:
+            e["acked"] = True
+        except Exception:  # noqa: BLE001 — read-only entry, never raise here
+            pass
+    return (f"{len(failed)} sub-agent(s) ended failed/cap/partial (job ids {ids})"
+            " — state explicitly what their parts verified vs unverified before"
+            " finishing.")
+
+
+
+# --------------------------------------------------------------------------
 # transcript scan (pure)
 
 def _text(m: dict[str, Any]) -> str:
@@ -159,8 +202,40 @@ def _unverified(sc: dict[str, Any], floor: int) -> list[str]:
 
 def pre_final_note(msgs: list[dict[str, Any]]) -> str | None:
     """Runtime-note body (without the prefix) for a turn about to end, or None."""
-    if not enabled():
+    # The ledger body is computed only when NX_WORK_LEDGER is on; the
+    # NX_SUB_FAIL_NOTE guard rides its own flag, so it is NOT dead when the
+    # ledger is disabled. Ledger-on + flag-off stays byte-identical to
+    # _pre_final_core.
+    body = _pre_final_core(msgs) if enabled() else None
+    if sub_fail_enabled():
+        sub = _sub_fail_append(msgs)
+        if sub:
+            body = (body + " " + sub) if body else sub
+    return body
+
+
+def _sub_fail_append(msgs: list[dict[str, Any]]) -> str | None:
+    """Failed-sub note body from the session registry, or None. The draft
+    final answer is the newest assistant text in `msgs`. Runs under the
+    registry lock so acking races a worker-thread append."""
+    try:
+        from . import _state as _st
+        reg = getattr(_st, "_SUB_OUTCOMES", None)
+        lock = getattr(_st, "_SUB_OUTCOMES_LOCK", None)
+        if reg is None or lock is None:
+            return None
+        draft = ""
+        for m in reversed(msgs):
+            if isinstance(m, dict) and m.get("role") == "assistant":
+                draft = _text(m)
+                break
+        with lock:
+            return _sub_fail_note(reg, draft)
+    except Exception:  # noqa: BLE001 — never break turn end
         return None
+
+
+def _pre_final_core(msgs: list[dict[str, Any]]) -> str | None:
     sc = scan(msgs)
     floor = sc["last_user"] + 1
     try:

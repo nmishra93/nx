@@ -1,5 +1,5 @@
 {
-  "_doc": "glm sub-agent HELP-knob A/B: qwen3.8-flash-next main + glm-5.3-flash read-tier sub-agents 'go chasing rabbit holes'; this study isolates which config-only levers help the sub. Read-tier subs get no procedures/consult/churn-guard, so the only live levers are recovery retries, the read-tier turn floor, and how the sub's answer reaches the main (inline vs 600-char head + report path). Every arm starts from the EXACT proven qwen-main-glm-sub-frugal env block (mean 0.942 FIT baseline) and overrides one lever. Arms: baseline (control), rec+ (NX_SUBAGENT_RECOVERY_RETRIES=3, stronger stall/empty/malformed rescue), rec0 (=0, shows what rescues buy), inline (NX_SUBAGENT_SYNC_INLINE=1, main synthesizes from the full sub answer), lowturns (NX_SUBAGENT_DEFAULT_TURNS=20, force earlier wrap-up), hitemplate (inline + rec+ stacked), strongsub (qwen-as-sub ceiling control: is glm the bottleneck or the scaffolding?). Task set = the four that actually exercise a read-tier sub, since the sub-knobs only manifest where spawns fire: plan_glm_fanout_synthesis (guarantees 5 spawns; the decisive task), plan_delegation_audit, ws_fix_closeout, mt_long_session_recall (prior qwen-main/glm-sub rows with metrics.spawns>0). --repeats 3 (single-shot is too noisy to resolve a sub-knob delta). Run: python3 evals/fit/nxfit.py run --configs evals/fit/configs.glm-sub-help.json --repeats 3 --workers 3 --yes --tasks plan_glm_fanout_synthesis plan_delegation_audit ws_fix_closeout mt_long_session_recall (4 tasks x 7 arms x 3 reps = 84 runs). Wait for any prior nxfit run to drain first (shared bubbles endpoint).",
+  "_doc": "glm sub-agent HELP-knob A/B: qwen3.8-flash-next main + glm-5.3-flash read-tier sub-agents 'go chasing rabbit holes'; this study isolates which config-only levers help the sub. Read-tier subs get no procedures/consult/churn-guard, so the only live levers are recovery retries, the read-tier turn floor, and how the sub's answer reaches the main (inline vs 600-char head + report path). Every arm starts from the EXACT proven qwen-main-glm-sub-frugal env block (mean 0.942 FIT baseline) and overrides one lever. Arms: baseline (control), rec+ (NX_SUBAGENT_RECOVERY_RETRIES=3, stronger stall/empty/malformed rescue), rec0 (=0, shows what rescues buy), inline (NX_SUBAGENT_SYNC_INLINE=1, main synthesizes from the full sub answer), lowturns (NX_SUBAGENT_DEFAULT_TURNS=20, force earlier wrap-up), hitemplate (inline + rec+ stacked), strongsub (qwen-as-sub ceiling control: is glm the bottleneck or the scaffolding?). Task set = the four that actually exercise a read-tier sub, since the sub-knobs only manifest where spawns fire: plan_glm_fanout_synthesis (guarantees 5 spawns; the decisive task), plan_delegation_audit, ws_fix_closeout, mt_long_session_recall (prior qwen-main/glm-sub rows with metrics.spawns>0). --repeats 3 (single-shot is too noisy to resolve a sub-knob delta). Run: python3 evals/fit/nxfit.py run --configs evals/fit/configs.glm-sub-help.json --repeats 3 --workers 3 --yes --tasks plan_glm_fanout_synthesis plan_delegation_audit ws_fix_closeout mt_long_session_recall (4 tasks x 7 arms x 3 reps = 84 runs). Wait for any prior nxfit run to drain first (shared bubbles endpoint). || MEASURED 2026-12-21 (results/20261221-115921, 84/84, 0 errors): lowturns 0.898 > rec0 0.885 > inline 0.871 > strongsub 0.846 > rec+ 0.837 = hitemplate 0.837 > baseline 0.813. n=12/arm = noise-limited (0.05 gaps unresolved), but two task-level signals are real: (1) the ONLY task with spread is plan_glm_fanout_synthesis (5-spawn task): baseline/rec+/hitemplate/strongsub 0.45 vs inline/lowturns/rec0 0.76-0.82 — the 0.37 gap is the MAIN model ending its turn after spawning (same async-relay failure as glm-main step 1); winners all change what the MAIN sees (inline) or shrink sub volume — the lever is synthesis, not sub quality. (2) strongsub (qwen-as-sub) does NOT beat baseline glm-sub (0.846 vs 0.813): scaffolding beats swapping the sub model. rec+/hitemplate (more rescue retries) did NOT help. || 'help' arm added post-hoc = baseline + NX_SUBAGENT_HELP=1 + NX_PROCEDURES (Tier-2 flag, commit 9ad9292: procedures-bind + state cards + read-tier wrap-up nudge + read-tier consult). Run: python3 evals/fit/nxfit.py run --configs evals/fit/configs.glm-sub-help.json --only-config baseline lowturns subsync help --repeats 3 --workers 3 --yes --tasks plan_glm_fanout_synthesis plan_delegation_audit ws_fix_closeout mt_long_session_recall. 'subsync' arm = baseline + NX_SUBAGENT_ASYNC=0 (step-1's glm-main winner; tests whether the fan-out synthesis fix transfers to qwen-main). || ms_* FIRST LIVE PASS (results/20261221-121410, qwen-main-glm-sub frugal, 3 reps): ms_overdelegation 1.00, ms_crosscheck 0.53, ms_relay_grounding 0.41, ms_sub_failure_recovery 0.38 — weak edges are exactly the designed ones (relay grounding + failure recovery; median 1 tool call = qwen relays sub answers without verifying). Read raw answers in runs/ before trusting.",
   "configs": [
     {"name": "baseline", "model": "bubbles:qwen3.8-flash-next",
      "env": {
@@ -107,6 +107,35 @@
        "NX_REDUCER": "1", "NX_REDUCER_SOURCE": "bubbles", "NX_REDUCER_MODEL": "glm-5.3-flash",
        "NX_SUBAGENT_SYNC_INLINE": "1",
        "NX_SUBAGENT_RECOVERY_RETRIES": "3"
+     }},
+    {"name": "subsync", "model": "bubbles:qwen3.8-flash-next",
+     "env": {
+       "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash",
+       "NX_AUTOCOMPRESS_PERCENT": "70",
+       "NX_COMPRESS_SOURCE": "bubbles", "NX_COMPRESS_MODEL": "glm-5.3-flash",
+       "NX_COMPRESS_SUMMARY_TOKENS": "4096", "NX_ASYNC_COMPRESS": "1",
+       "NX_DELEGATION_NUDGE_READS": "3", "NX_SUBAGENT_DEFAULT_TURNS": "40",
+       "NX_MAX_MODEL_TURNS": "60", "NX_TOOL_RESULT_CHARS": "50000",
+       "NX_TOOL_RESULT_SPILL_MIN_CHARS": "50000", "NX_OVERFLOW_ECHO_CHARS": "800",
+       "NX_READ_FILE_LINES": "25000", "NX_TOOL_FLOOR_SLIM": "1",
+       "NX_PTC": "1", "NX_REDUCER": "1",
+       "NX_REDUCER_SOURCE": "bubbles", "NX_REDUCER_MODEL": "glm-5.3-flash",
+       "NX_SUBAGENT_ASYNC": "0"
+     }},
+    {"name": "help", "model": "bubbles:qwen3.8-flash-next",
+     "env": {
+       "NX_SUBAGENT_MODEL_POOL": "bubbles:glm-5.3-flash",
+       "NX_AUTOCOMPRESS_PERCENT": "70",
+       "NX_COMPRESS_SOURCE": "bubbles", "NX_COMPRESS_MODEL": "glm-5.3-flash",
+       "NX_COMPRESS_SUMMARY_TOKENS": "4096", "NX_ASYNC_COMPRESS": "1",
+       "NX_DELEGATION_NUDGE_READS": "3", "NX_SUBAGENT_DEFAULT_TURNS": "40",
+       "NX_MAX_MODEL_TURNS": "60", "NX_TOOL_RESULT_CHARS": "50000",
+       "NX_TOOL_RESULT_SPILL_MIN_CHARS": "50000", "NX_OVERFLOW_ECHO_CHARS": "800",
+       "NX_READ_FILE_LINES": "25000", "NX_TOOL_FLOOR_SLIM": "1",
+       "NX_PTC": "1", "NX_REDUCER": "1",
+       "NX_REDUCER_SOURCE": "bubbles", "NX_REDUCER_MODEL": "glm-5.3-flash",
+       "NX_SUBAGENT_HELP": "1",
+       "NX_PROCEDURES": "{REPO}/docs/procedures.example.json"
      }},
     {"name": "strongsub", "model": "bubbles:qwen3.8-flash-next",
      "env": {

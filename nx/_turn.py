@@ -51,6 +51,7 @@ from . import (  # noqa: F401  (run_tool re-exported; tests patch _turn.run_tool
     REASONING_ONLY_TIME_LIMIT, REASONING_CAPTURE_CHARS,
 )
 from ._subagent import (_subagent_active, _subagent_quiet, _subagent_scoped_retry,
+                        _subagent_help,
                         _subagent_stream_cut_limit)
 from ._batch import _batch_active
 from ._plan import plan_active
@@ -84,6 +85,44 @@ from ._turn_toolcalls import (  # noqa: F401 (re-exports)
     _handle_forced_final_text_calls, _handle_native_tool_calls,
     _handle_text_tool_calls, _strip_unterminated_tool_call,
 )
+
+
+def _subloop_procedures_active(sub_loop: bool) -> bool:
+    """Whether this model-loop turn should bind procedures. The main loop
+    always binds (the flag can never turn it off); a sub-loop binds only under
+    NX_SUBAGENT_HELP plus the same NX_PROCEDURES gate. Factored so tests drive
+    the shipped condition instead of re-implementing it."""
+    return (not sub_loop) or (_subagent_help() and _procedures_gate())
+
+
+def _bind_procedures(messages, sub_loop: bool, steps: int,
+                     force_final: bool) -> None:
+    """Bind procedures, and (main loop only) seed the plan once at step 0.
+    Sub-loops bind but NEVER seed: seed_plan fires on a sub's own instruction
+    and mutates the shared global TODO state, which a read dispatch (no
+    todo_write) can never close — the parent would inherit stuck rows.
+    Bind-only is the intended sub-loop semantics: speed bumps, not planning."""
+    if not _subloop_procedures_active(sub_loop):
+        return
+    try:
+        from . import _procedures
+        _procedures.bind(messages)
+        if not sub_loop and not steps and not force_final:
+            _procedures.seed_plan(messages)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _procedures_gate() -> bool:
+    """The same NX_PROCEDURES gate the main loop's bind already runs through
+    (nx/_procedures.enabled()); factored here so the Tier-2 sub-loop path can
+    apply it without importing _procedures at module scope."""
+    try:
+        from ._procedures import enabled
+        return enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
 
 Message = dict[str, Any]  # one entry in the OpenAI-style `messages` array
 
@@ -1202,15 +1241,14 @@ def _run_model_turn_loop_inner(messages: list[Message], force_final: bool = Fals
         # telemetry never reports a sibling's step.
         from ._logging import set_turn_no
         set_turn_no(steps + 1)
-        if not sub_loop:
-            try:
-                from . import _procedures
-                _procedures.bind(messages)
-                if not steps and not force_final:
-                    _procedures.seed_plan(messages)
-            except Exception:  # noqa: BLE001
-                pass
-        if steps and not sub_loop and not force_final:
+        # Tier-2 sub-agent help (NX_SUBAGENT_HELP, default OFF): sub-loops skip
+        # seed_plan (shared global TODO state, and a read dispatch has no
+        # todo_write to close a seeded plan — the parent would inherit stuck
+        # rows); when the flag is on, a sub-loop binds procedures too (same
+        # NX_PROCEDURES gate, bind-only at loop start — speed bumps, not
+        # planning).
+        _bind_procedures(messages, sub_loop, steps, force_final)
+        if steps and (not sub_loop or _subagent_help()) and not force_final:
             # Working-state ledger (0.188.1): a long heads-down stretch gets a
             # harness-written "where you are" card (append-only runtime note).
             try:

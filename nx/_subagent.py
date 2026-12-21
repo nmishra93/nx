@@ -109,6 +109,7 @@ from ._prompts import (  # prompt registry (re-exported)
 )
 from ._subagent_tiers import (
     _implement_tier_dispatch, _critique_tier_dispatch, _critique_severity,
+    _consult_advisor, _consult_budget,
 )
 
 # The default sub-agent budget and its hard ceiling. A default of 12 turns
@@ -289,6 +290,18 @@ _ASYNC_REPORT_TTL_DAYS = _env_int("NX_OVERFLOW_TTL_DAYS", 7)
 # successful file mutations gets a soft steering note at N turns and a blunt
 # escalation at 2xN (see _progress_step).
 _CHURN_NUDGE_TURN = _env_int("NX_SUBAGENT_CHURN_NUDGE_TURN", 8)
+
+def _read_nudge_active(write: bool, steps: int, nudged: bool) -> bool:
+    """The shipped read-tier churn-nudge gate (NX_SUBAGENT_HELP): fires for a
+    non-write (read/critique) agent once the turn count reaches the threshold,
+    while the first (wrap-up) note has not been sent yet. Factored so tests
+    drive the shipped condition instead of re-implementing it."""
+    return (not write) and _subagent_help() and steps >= _CHURN_NUDGE_TURN
+
+
+def _subagent_help() -> bool:
+    v = os.environ.get("NX_SUBAGENT_HELP", "").strip().lower()
+    return v not in ("", "0", "off", "false")
 
 # EXIT_STATE convention (write/implement tiers): the agent's final message ends
 # with an `EXIT_STATE: <STATE>` line; the orchestrator gets the machine state,
@@ -1643,7 +1656,7 @@ def _run_sync_agent_body(instruction: str, max_turns: int, tier: str = "read",
     write = tier in ("write", "implement", "advisor")
     # 0.158.0: the advisor tier merged into implement+consult — "advisor" is a
     # deprecated alias, so consult access rides the implement tier (budget>0).
-    advisor = tier == "implement"
+    advisor = tier == "implement" or (tier == "read" and _subagent_help())
     # Critique tier (scoped minimal reviewer): a reviewer that cannot write
     # cannot quietly fix what it found, so it runs the plain read-only table —
     # no worktree, no scope rewrites, no approval prompts, no NX_SUBAGENT_WRITE
@@ -1695,6 +1708,10 @@ def _run_sync_agent_body(instruction: str, max_turns: int, tier: str = "read",
     table = _implement_tier_dispatch() if write else _read_only_dispatch()
     if critique:
         table = _critique_tier_dispatch()
+    elif advisor and not write and _consult_budget() > 0:
+        # Tier-2 read-tier help (NX_SUBAGENT_HELP): consult_advisor rides the
+        # read table too — same one-shot side-call to the parent, same budget.
+        table["consult_advisor"] = _consult_advisor
     prev_ctx = _subagent_ctx()
     # This loop's claim identity, captured BEFORE the agent loop runs: the
     # write tools take file claims under `<session>:<thread ident>` on THIS
@@ -1813,6 +1830,29 @@ def _run_sync_agent_body(instruction: str, max_turns: int, tier: str = "read",
         # check fires post-loop, after all the budget is spent). Two escalating
         # steering notes into this agent's messages, each once; the loop drains
         # them at the next step boundary like any user steering line.
+        # Tier-2 read-tier help (NX_SUBAGENT_HELP, default OFF): a read/critique
+        # agent that is still calling tools N turns in is chasing a rabbit hole —
+        # the same two escalating steering notes write tiers get, but the
+        # "no progress" proxy is simply the turn count (there is no edit to
+        # count). Never kills the agent.
+        if _read_nudge_active(bool(write), _steps[0], bool(ctx.churn_nudged)):
+            if not ctx.churn_nudged:
+                ctx.churn_nudged = True
+                messages.append({"role": "user", "content":
+                    "[Steering note: you are " + str(_steps[0]) + " turns in. "
+                    "Wrap up now: produce your final answer on the next turn "
+                    "from what you already have; mark anything you did not "
+                    "verify.]"})
+                if not quiet:
+                    note_progress(f"read-churn nudge sent (turn {_steps[0]})")
+            elif not ctx.churn_escalated and _steps[0] >= _CHURN_NUDGE_TURN * 2:
+                ctx.churn_escalated = True
+                messages.append({"role": "user", "content":
+                    "[Steering note: " + str(_steps[0]) + " turns in. Wrap up "
+                    "now: produce your final answer on the next turn from what "
+                    "you already have; mark anything you did not verify.]"})
+                if not quiet:
+                    note_progress(f"read-churn ESCALATION sent (turn {_steps[0]})")
         if write and _steps[0] >= _CHURN_NUDGE_TURN and ctx.write_calls == 0:
             if not ctx.churn_nudged:
                 ctx.churn_nudged = True

@@ -162,6 +162,11 @@ def _subagent_tools() -> list[dict[str, Any]]:
         wanted.update(_WRITE_TIER_TOOL_NAMES)
         if ctx.advisor and ctx.consults_left:
             wanted.add("consult_advisor")  # implement+consult (0.158.0; was advisor-only 0.112.0)
+    elif ctx is not None and ctx.advisor and ctx.consults_left:
+        # Tier-2 read-tier help (NX_SUBAGENT_HELP): the read tier can also
+        # consult the parent (ctx.advisor set in _run_sync_agent_body only
+        # when the flag is on) — same budget, same schema, no new mechanism.
+        wanted.add("consult_advisor")
     elif ctx is None and _write_tier_enabled():
         # legacy global-table fallback (serial tests/REPL)
         wanted.update(_WRITE_TIER_TOOL_NAMES)
@@ -278,7 +283,6 @@ def _consult_advisor(**args: Any) -> str:
         return ("ERROR: advisor consult budget exhausted — take the "
                 "conservative option, log it under '## Deviations' in "
                 "implementation-notes.md, and continue without consulting")
-    ctx.consults_left = budget - 1
     from ._prompts import ADVISOR_SYSTEM
     if st.client is None or st.MODEL is None:
         return ("ERROR: no active model source — take the conservative "
@@ -288,6 +292,9 @@ def _consult_advisor(**args: Any) -> str:
     digest = str(args.get("context_digest") or "").strip()
     if not question:
         return "ERROR: consult_advisor requires question"
+    # Budget is spent only AFTER validation: a malformed/empty call burns
+    # nothing (validate first, spend after).
+    ctx.consults_left = budget - 1
     opts = ""
     if isinstance(options, list) and options:
         opts = "\n".join(f"- {o}" for o in options if str(o).strip())

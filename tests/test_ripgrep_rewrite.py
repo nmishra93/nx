@@ -95,9 +95,34 @@ class TestGrepRewrite(unittest.TestCase):
 
     def test_no_grep_at_command_position_no_requote(self):
         # The grep word exists (inside a quoted arg) but never at command
-        # position: verbatim, no re-quote mangling.
+        # position: verbatim, no re-quote mangling. Used to come back as
+        # "echo 'grep foo f' ; ls" — the re-quote inserting a space before
+        # `;` — which this test's own name says must not happen.
         self.assertEqual(prefer_ripgrep("echo 'grep foo f'; ls"),
-                         "echo 'grep foo f' ; ls")
+                         "echo 'grep foo f'; ls")
+
+    def test_sleep_chain_survives_a_later_grep(self):
+        # Incident regression: `sleep N` + a grep somewhere later in the
+        # command. shlex splits `100;`/`240&&` as one word, and the fd-digit
+        # merge glued the sleep length to the SEPARATOR; re-quoting the merged
+        # word swallowed it, so every later argument landed on sleep and the
+        # job died with "sleep: invalid option -- 'o'" (from the next command's
+        # -o flag). The model read its own swallowed `;` as a harness that
+        # garbles commands. Verbatim in, verbatim out.
+        ssh = ("sleep 100; timeout 115 ssh -o BatchMode=yes host "
+               "'cd /x; sacct -j 1,2 --noheader|grep -v batch|head -4' "
+               "2>&1 | tail -12")
+        self.assertEqual(prefer_ripgrep(ssh), ssh)
+        chain = ('sleep 240 && timeout 110 ssh host \''
+                 'sacct --noheader 2>&1 | grep -v "batch" | head -4\'')
+        self.assertEqual(prefer_ripgrep(chain), chain)
+
+    def test_multidigit_number_is_never_a_fd(self):
+        # Only a SINGLE digit can be a file descriptor. `echo 100 > f` must not
+        # become `echo 100>f`-as-one-word nor lose the redirect.
+        self.assertEqual(prefer_ripgrep("echo 100 > f"), "echo 100 > f")
+        self.assertEqual(prefer_ripgrep("sleep 30; echo x > /dev/null"),
+                         "sleep 30; echo x > /dev/null")
 
     def test_hidden_flag_dropped_filenames_kept(self):
         # -h (suppress filenames) is a no-op lie in rg; -H is already default.

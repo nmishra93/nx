@@ -60,6 +60,13 @@ _DROP_CHARS = set("ErR")
 _OPERATORS = {"|", "|&", ">&", "&&", "||", ";", "&", ">", ">>", "<", "<<"}
 # Redirection targets like 2>&1: never a pattern, never re-quoted as a word.
 _REDIRECTION = re.compile(r"^\d*[<>]")
+# Operators that are redirections, i.e. the only ones a leading fd digit may
+# legally glue itself to. Separators (`;`, `&&`, `|`, `&`) are NOT redirections:
+# gluing to one swallows the separator and with it the rest of the command
+# (see _merge_fd_redirects).
+_REDIRECT_OPS = frozenset({">", ">>", "<", ">&", "<<"})
+# Redirections whose target is the token that follows the operator.
+_FD_TARGET_OPS = frozenset({">", ">>", ">&"})
 
 
 def _rewrite_combined_flag(tok: str) -> str:
@@ -105,19 +112,32 @@ def _merge_fd_redirects(tokens: list[str]) -> list[str]:
     shlex(punctuation_chars=True) tokenizes ``2>&1`` as ``2``, ``>&``, ``1``
     (the digit is a word char, the operators are punctuation), which defeats
     _REDIRECTION's same-token guard and leaves the ``2`` to be emitted as an
-    ordinary argument. Merge a lone digit word with the operator token that
-    follows it (plus the target token for ``>&``/``>``) so the guard sees the
-    combined form again. Only digits qualify: a plain word before ``>`` is a
-    real argument, never a fd number.
+    ordinary argument. Merge a lone fd digit with the REDIRECTION token that
+    follows it (plus the target token for ``>``, ``>>`` and ``>&``) so the
+    guard sees the combined form again.
+
+    Both halves of the condition are load-bearing and were learned from an
+    incident: the operator must be a REDIRECTION, and the digit must be a
+    SINGLE character. A bare ``isdigit()`` + any-operator test merges the
+    sleep length of the two most common wait idioms — ``sleep 100; cmd`` and
+    ``sleep 240 && cmd`` — into the words ``100;`` and ``240&&``. Quoting the
+    merged word then swallows the separator, so every later argument becomes
+    an argument to sleep: the job dies with ``sleep: invalid option -- 'o'``
+    (from the NEXT command's ``-o BatchMode=yes``) and the model reads a
+    swallowed separator as "the harness garbles my commands" — a belief it
+    then spends the rest of the session working around.
     """
     out: list[str] = []
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if tok.isdigit() and i + 1 < len(tokens) and tokens[i + 1] in _OPERATORS:
-            merged = tok + tokens[i + 1]
+        if (len(tok) == 1 and tok.isdigit()
+                and i + 1 < len(tokens) and tokens[i + 1] in _REDIRECT_OPS):
+            op = tokens[i + 1]
+            merged = tok + op
             i += 2
-            if merged in ("2>", "1>", "2>&", "1>&") and i < len(tokens):
+            if (op in _FD_TARGET_OPS and i < len(tokens)
+                    and tokens[i] not in _OPERATORS):
                 merged += tokens[i]   # 2>&1 / 2>/dev/null target token
                 i += 1
             out.append(merged)
@@ -226,6 +246,13 @@ def prefer_ripgrep(command: str) -> str:
     out: list[str] = []
     pattern_done = False   # first non-flag operand of a rewritten grep seen
     in_rewritten = False   # tokens of the grep invocation being rewritten
+    # Did anything actually change? The final `_requote` normalizes quoting
+    # over the WHOLE command, so emitting it when nothing was rewritten would
+    # re-quote a command the user never asked to touch. Every pass-through
+    # shape (grep only inside a quoted ssh payload, `git grep`, a command the
+    # tokenizer can place but finds no command-position grep in) must come
+    # back byte-for-byte.
+    rewrote = False
     i = 0
     while i < len(tokens):
         tok = tokens[i]
@@ -244,28 +271,37 @@ def prefer_ripgrep(command: str) -> str:
             i += n + 1
             in_rewritten = True
             pattern_done = False
+            rewrote = True
             continue
         if in_rewritten:
             if tok.startswith("--include="):
                 out.extend(("-g", tok.split("=", 1)[1]))
+                rewrote = True
                 i += 1
                 continue
             if tok.startswith("--exclude-dir="):
                 out.extend(("-g", "!" + tok.split("=", 1)[1]))
+                rewrote = True
                 i += 1
                 continue
             if tok in ("-E", "-r", "-R", "-h"):
-                i += 1  # dropped: rg defaults make them no-ops
+                rewrote = True  # dropped: rg defaults make them no-ops
+                i += 1
                 continue
             if _COMBINED_FLAGS.match(tok):
-                tok = _rewrite_combined_flag(tok)
+                new_tok = _rewrite_combined_flag(tok)
+                rewrote = rewrote or new_tok != tok
+                tok = new_tok
                 if tok == "-":
+                    rewrote = True
                     i += 1
                     continue
             elif not tok.startswith("-") and not pattern_done \
                     and not _REDIRECTION.match(tok):
                 # Pattern is the first non-flag operand: BRE `\|` -> ERE `|`.
-                tok = tok.replace(r"\|", "|")
+                new_tok = tok.replace(r"\|", "|")
+                rewrote = rewrote or new_tok != tok
+                tok = new_tok
                 pattern_done = True
             out.append(tok)
             i += 1
@@ -274,4 +310,6 @@ def prefer_ripgrep(command: str) -> str:
         # echo after a pipe, ...) passes through byte-for-byte.
         out.append(tok)
         i += 1
+    if not rewrote:
+        return command
     return _requote(out, bare_glob)

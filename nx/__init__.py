@@ -1017,6 +1017,13 @@ NX_SUBAGENT_MAX_CONCURRENT = _env_int("NX_SUBAGENT_MAX_CONCURRENT", 12)
 # every sub-agent write still crosses the parent's own _confirm() (risk gate +
 # Y/n prompt with a diff preview), tagged (sub-agent) in the tool box.
 NX_SUBAGENT_WRITE = _env_int("NX_SUBAGENT_WRITE", 0)
+# web_fetch inside a sub-agent (NX_SUBAGENT_WEB, default 1): the read, write and
+# implement tiers may search the web and fetch pages, so a multi-query research
+# sweep (literature mining, deep research) runs in the agent's context and only
+# its findings come back to the parent. Inert when the parent has no web
+# (NX_WEBFETCH=0); the critique tier never gets it. Read at call time by
+# _subagent_tiers._subagent_web_enabled().
+NX_SUBAGENT_WEB = _env_int("NX_SUBAGENT_WEB", 1)
 # 0.96.0: sub-agent results land as a [Runtime note] + report file instead of
 # inline. NX_SUBAGENT_SYNC_INLINE=1 restores the old inline behavior (read at
 # call time by _subagent._sync_inline; only set when a session opts in).

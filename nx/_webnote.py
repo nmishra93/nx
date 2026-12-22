@@ -28,6 +28,24 @@ WEB_GUIDANCE = (
     "better — prefer it where available.]"
 )
 
+# Appended to WEB_GUIDANCE when sub-agents can actually browse (NX_SUBAGENTS=1
+# and the sub-agent web gate on): the research-traffic rule. A literature sweep
+# or deep-research request is N queries plus N page fetches, and every fetched
+# page lands in the PARENT context and stays there for the rest of the session —
+# the bloat the delegation note exists to prevent, for the web instead of the
+# filesystem. Appended at note-build time (the WRITE_TIER_GUIDANCE pattern) so a
+# no-sub-agents or no-web session never pays for a capability it does not have.
+WEB_DELEGATION_GUIDANCE = (
+    "\n- Multi-query web research — literature mining, a deep-research question, "
+    "surveying several sources, a comparison across vendors or papers — goes to "
+    "spawn_agent, NOT to your own web_fetch: fetched pages are large and would "
+    "sit in this context for the rest of the session. Spawn one agent per "
+    "independent thread with the question and why you need it, ask for findings "
+    "plus source URLs, and keep only its report here. Independent threads go in "
+    "ONE turn as separate calls so they run concurrently. Use your own web_fetch "
+    "for the one-off lookup you need before your next decision."
+)
+
 # The marker _add_web_note_if_absent scans for (mirrors DELEGATION_NOTE_MARKER).
 WEB_NOTE_MARKER = "[Web note:"
 
@@ -43,12 +61,34 @@ def _web_enabled() -> bool:
         return bool(_env_int("NX_WEBFETCH", 1))
 
 
+def _delegate_web_research() -> bool:
+    """True when web research can be handed off: the parent offers spawn_agent
+    AND the sub-agent tiers would actually get web_fetch. Both read through the
+    top-level module attributes (the live-attr convention, so tests flip
+    behavior without a re-exec); imports stay lazy because _webnote is pulled in
+    by _prefix early and the sub-agent config must not run at import time."""
+    import nx as _m
+    from ._env import _env_int
+    try:
+        subagents = bool(int(_m.NX_SUBAGENTS))
+    except (AttributeError, TypeError, ValueError):
+        subagents = bool(_env_int("NX_SUBAGENTS", 1))
+    if not subagents:
+        return False
+    from ._subagent_tiers import _subagent_web_enabled
+    return _subagent_web_enabled()
+
+
 def _load_web_note() -> dict[str, str] | None:
     """User-role session-start note with the web triggers, or None when
-    web_fetch is disabled this session (nothing to steer toward)."""
+    web_fetch is disabled this session (nothing to steer toward). Carries the
+    research-delegation clause only when the hand-off target exists."""
     if not _web_enabled():
         return None
-    return {"role": "user", "content": WEB_GUIDANCE}
+    text = WEB_GUIDANCE
+    if _delegate_web_research():
+        text += WEB_DELEGATION_GUIDANCE
+    return {"role": "user", "content": text}
 
 
 def _add_web_note_if_absent(messages: list) -> None:

@@ -150,7 +150,10 @@ def test_write_tier_on_offers_and_wraps(nx_fresh, monkeypatch, tmp_path):
     monkeypatch.setattr(nx_fresh, "_confirm", fake_confirm)
 
     def fake_turn(messages, *a, **kw):
-        assert messages[0]["content"] == nx_fresh._subagent.SUBAGENT_WRITE_SYSTEM
+        # Exact, via the same builder the spawn path uses: the tier's base
+        # prompt plus the web clause when NX_SUBAGENT_WEB is on (default).
+        assert messages[0]["content"] == nx_fresh._subagent.subagent_system_prompt(
+            nx_fresh._subagent.SUBAGENT_WRITE_SYSTEM)
         out = _dispatch.run_tool("write_file", {"path": str(tmp_path / "w.txt"), "content": "hi"})
         assert out.startswith("wrote "), out
         # the body ran OUTSIDE the sub-agent context (confirm-through)

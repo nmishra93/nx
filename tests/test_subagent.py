@@ -490,11 +490,16 @@ def test_nested_spawn_agent_refused_serially(nx_fresh, monkeypatch):
 
 
 def test_subagent_system_and_toolset(nx_fresh):
-    from nx._subagent import SUBAGENT_SYSTEM, _subagent_tools, _READ_ONLY_TOOL_NAMES
+    from nx._subagent import (SUBAGENT_SYSTEM, _subagent_tools, _READ_ONLY_TOOL_NAMES,
+                              _subagent_web_enabled)
     assert "read-only" in SUBAGENT_SYSTEM.lower()
     tools = _subagent_tools()
     names = {t["function"]["name"] for t in tools}
-    assert names == set(_READ_ONLY_TOOL_NAMES)
+    # The local-reading core is always offered; web_fetch rides it only when the
+    # gate is on (NX_SUBAGENT_WEB default 1 AND parent NX_WEBFETCH != 0), so the
+    # assertion is gated rather than hard-coded — the fixture's env decides.
+    assert set(_READ_ONLY_TOOL_NAMES) <= names
+    assert ("web_fetch" in names) is _subagent_web_enabled()
     assert "run_bash" in names  # read-only allowlisted tier — see test below
     forbidden = {"write_file", "edit_file", "multi_edit", "sed_edit",
                  "wait_background", "memory_write", "spawn_agent"}

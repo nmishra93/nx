@@ -94,9 +94,11 @@ from ._webnote import (  # noqa: F401 (re-exports; 0.171.0 web note)
 )
 from ._subagent_tiers import (  # noqa: F401 (re-exports)
     _READ_ONLY_TOOL_NAMES, _SUBAGENT_TLS, _SubagentContext, _subagent_active,
-    _subagent_ctx, _subagent_table, _subagent_tools, _write_tier_dispatch,
-    _write_tier_enabled, _write_tier_wrapper, _WRITE_TIER_TOOL_NAMES,
+    _subagent_ctx, _subagent_table, _subagent_tools, _subagent_web_enabled,
+    _write_tier_dispatch, _write_tier_enabled, _write_tier_wrapper,
+    _WRITE_TIER_TOOL_NAMES, _WEB_TOOL_NAME,
     _read_only_dispatch, _scope_check, _normalize_tier,
+    subagent_system_prompt, SUBAGENT_WEB_CLAUSE,
 )
 from ._subagent_bash import (  # noqa: F401 (re-exports)
     _SUBAGENT_BASH_ALLOW, _subagent_bash, _subagent_bash_allowed,
@@ -1706,9 +1708,11 @@ def _run_sync_agent_body(instruction: str, max_turns: int, tier: str = "read",
     # A sub-loop inherits this thread's quiet mode (an async agent's own
     # nested spawn stays off the terminal).
     quiet = _subagent_quiet()
-    system = (CRITIQUE_SYSTEM if critique
-              else SUBAGENT_IMPLEMENT_SYSTEM if tier == "implement"
-              else SUBAGENT_WRITE_SYSTEM if write else SUBAGENT_SYSTEM)
+    system = subagent_system_prompt(
+        CRITIQUE_SYSTEM if critique
+        else SUBAGENT_IMPLEMENT_SYSTEM if tier == "implement"
+        else SUBAGENT_WRITE_SYSTEM if write else SUBAGENT_SYSTEM,
+        critique=critique)
     # Write tiers get an edit-framed budget footer; the read-tier footer is
     # answer-framed ("spend them answering") — advice that reads as "keep
     # exploring" to an agent that should be editing (0.117.0 churn fix).

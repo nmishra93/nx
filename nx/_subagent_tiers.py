@@ -30,6 +30,63 @@ _READ_ONLY_TOOL_NAMES = (
     "memory_search", "recall_lessons", "run_bash",
 )
 
+# The web knob of the read set (NX_SUBAGENT_WEB, default 1). web_fetch rides the
+# read, write and implement tables but NOT the critique table: a reviewer's job
+# is judging the local diff, and a reachable web makes it re-research instead of
+# read. Deliberately NOT folded into _READ_ONLY_TOOL_NAMES — that tuple is the
+# local-reading core (test_critique pins the critique table to it exactly), so a
+# gated tool stays a separate name and the gate stays one `wanted.add()`.
+_WEB_TOOL_NAME = "web_fetch"
+
+
+def _subagent_web_enabled() -> bool:
+    """True when a sub-agent may be offered web_fetch: NX_SUBAGENT_WEB != 0 AND
+    the PARENT session actually offers web_fetch (NX_WEBFETCH=0 removes the
+    schema from nx.TOOLS entirely, so there would be nothing to filter in).
+
+    Read at call time through the top-level module attribute (like
+    _write_tier_enabled) so tests/REPL can flip it live. Session-level on
+    purpose, never per-_SubagentContext: the tier tests build bare contexts, and
+    a per-agent web flag would let a context and the offered schema list
+    disagree. The critique tier excludes web at its own call sites."""
+    import nx as _m
+    try:
+        allow = bool(int(_m.NX_SUBAGENT_WEB))
+    except (AttributeError, TypeError, ValueError):
+        allow = bool(_env_int("NX_SUBAGENT_WEB", 1))
+    if not allow:
+        return False
+    from ._webnote import _web_enabled
+    return _web_enabled()
+
+
+# Appended to a web-enabled agent's system prompt at spawn (see
+# subagent_system_prompt). NOT folded into the static SUBAGENT_SYSTEM / *WRITE* /
+# *IMPLEMENT* prompts: a static mention would advertise web_fetch to an agent
+# whose tier has no such schema — the exact drift
+# tests/test_subagent_result.py::test_prompt_tools_match_tier_toolsets exists to
+# catch, and it fires whenever that fixture runs with web off. One string here
+# serves all three web-capable tiers.
+SUBAGENT_WEB_CLAUSE = (
+    " You also have web_fetch: `query` searches the web, `url` fetches one page "
+    "as readable text. Use it for anything outside this machine — library "
+    "versions, CVEs, API changes, papers and methods you do not already know. "
+    "Run independent queries as parallel calls in ONE turn, fetch only the pages "
+    "you will actually cite, and report findings with their source URLs (a URL "
+    "the parent can open). Local files still win for project-local questions — "
+    "search the repo first, the web second."
+)
+
+
+def subagent_system_prompt(base: str, critique: bool = False) -> str:
+    """The tier's base system prompt plus the web clause when this agent can
+    actually call web_fetch. Pure + import-light so the contract is testable
+    without running a sub-loop."""
+    if critique or not _subagent_web_enabled():
+        return base
+    return base + SUBAGENT_WEB_CLAUSE
+
+
 # Tools offered only when the write tier is on (NX_SUBAGENT_WRITE=1): the
 # schemas come from the parent TOOLS list, but inside a tier-enabled sub-loop
 # they resolve to the confirm-through wrappers in _write_tier_dispatch().
@@ -156,8 +213,14 @@ def _subagent_tools() -> list[dict[str, Any]]:
     ctx = _subagent_ctx()
     if ctx is not None and getattr(ctx, "tier", "") == "critique":
         # Critique tier: the read-only set exactly — no write tools, no
-        # consult_advisor, no run_tests (see _critique_tier_dispatch).
+        # consult_advisor, no run_tests, no web_fetch (see
+        # _critique_tier_dispatch).
         return [t for t in _m.TOOLS if t["function"]["name"] in wanted]
+    if _subagent_web_enabled():
+        # Web tier: matches _read_only_dispatch(), which adds the same name to
+        # the table under the same condition — an agent is never shown a schema
+        # its dispatch would refuse.
+        wanted.add(_WEB_TOOL_NAME)
     if ctx is not None and ctx.write:
         wanted.update(_WRITE_TIER_TOOL_NAMES)
         if ctx.advisor and ctx.consults_left:
@@ -213,11 +276,16 @@ CRITIQUE_TOOL = {"type": "function", "function": {
 }}
 
 
-def _read_only_dispatch() -> dict[str, Any]:
+def _read_only_dispatch(web: "bool | None" = None) -> dict[str, Any]:
+    """The read tier's dispatch table. *web* is the critique tier's veto: pass
+    False to build the table WITHOUT web_fetch; None/True follow
+    _subagent_web_enabled()."""
     from ._subagent_bash import _subagent_bash
     from ._dispatch import DISPATCH
     table = {name: DISPATCH[name] for name in _READ_ONLY_TOOL_NAMES if name in DISPATCH}
     table["run_bash"] = _subagent_bash  # ty: ignore[invalid-assignment]  # allowlist gate in front of run_bash
+    if web is not False and _subagent_web_enabled() and _WEB_TOOL_NAME in DISPATCH:
+        table[_WEB_TOOL_NAME] = DISPATCH[_WEB_TOOL_NAME]
     return table
 
 
@@ -254,8 +322,9 @@ def _critique_tier_dispatch() -> dict[str, Any]:
     nothing else. A reviewer that could edit would fix what it found instead of
     reporting it — and the parent, which owns the diff and the approval gate,
     would lose the chance to judge the fix. So the restriction is the feature:
-    no write tier, no run_tests (it mutates caches), never wait_background."""
-    return _read_only_dispatch()
+    no write tier, no run_tests (it mutates caches), no web_fetch (it reviews
+    the diff in front of it, not the internet), never wait_background."""
+    return _read_only_dispatch(web=False)
 
 
 # Consult budget/timeout, resolved per-call from env so tests can flip them.

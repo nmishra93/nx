@@ -197,44 +197,12 @@ def subagent_call_target(
                     # (a leftover single NX_SUBAGENT_MODEL must not survive:
                     # the WRITE pair outranks the singles for this tier)
             pooled = None  # the WRITE pair beats the pool for this tier
-            # Resolve like the singles would, skipping the pool: a bare write
-            # model rides the parent (or active routed target's) client; a
-            # write source uses its own client + default model.
-            src = None
-            active_target = call_target()
-            if name:
-                src = st.SOURCES.get(name)
-                if src is None or getattr(src, "client", None) is None:
-                    return None  # unusable write source → no target (inherit)
-            if src is not None:
-                use_model = model or getattr(src, "model", None)
-                if not use_model and hasattr(src, "resolve_model"):
-                    try:
-                        use_model = src.resolve_model()
-                    except Exception:  # noqa: BLE001 — a probe failure must not kill the agent
-                        use_model = None
-                client = src.client
-                pin_src = src if hasattr(src, "_request_shapes") else None
-            elif active_target is not None:
-                client = active_target[0]
-                pin_src = (active_target[3]
-                           if hasattr(active_target[3], "_request_shapes") else None)
-                use_model = model
-            else:
-                src = st.ACTIVE
-                if src is None or st.client is None:
-                    client, pin_src = st.client, None
-                else:
-                    client, pin_src = st.client, (
-                        src if hasattr(src, "_request_shapes") else None)
-                use_model = model
-            if not client or not use_model:
-                return None
-            extra = (src.extra_request_kwargs(use_model)
-                     if src is not None and hasattr(src, "extra_request_kwargs") else
-                     (dict(active_target[2] or {})
-                      if active_target is not None else {}))
-            return client, use_model, extra, pin_src
+            # Nothing else: the single-knob path below resolves exactly this
+            # shape (source → its client + default model; bare model → the
+            # parent's or the active routed target's client), so overriding the
+            # pair and skipping the pool IS the override. Falling through keeps
+            # the one-time unusable-source warning a typo'd name should still
+            # print, and keeps the two forms from drifting apart.
     active_target = call_target()
     if pooled:
         # Pool entry wins over the single-model knobs. "source:model" rides

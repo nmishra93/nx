@@ -1063,6 +1063,14 @@ NX_SUBAGENT_WRITE_RECOVERY_RETRIES = _env_int(
 # NX_SUBAGENT_* knobs so tests/REPL can flip them live.
 NX_SUBAGENT_MODEL = os.environ.get("NX_SUBAGENT_MODEL", "").strip()
 NX_SUBAGENT_SOURCE = os.environ.get("NX_SUBAGENT_SOURCE", "").strip()
+# Write-tier override: the same pair, applied ONLY to write/implement-tier
+# agents, and it outranks the pool below. The pool exists to spread cheap READ
+# sweeps over small-window endpoints; a write-tier agent reads a broad brief and
+# then emits large edits, so it is the one tier that can need a bigger window
+# than the cheap pool gives. Unset → write agents ride the pool/singles like
+# everyone else. Consumed by nx/_subagent_model.subagent_call_target(tier=...).
+NX_SUBAGENT_MODEL_WRITE = os.environ.get("NX_SUBAGENT_MODEL_WRITE", "").strip()
+NX_SUBAGENT_SOURCE_WRITE = os.environ.get("NX_SUBAGENT_SOURCE_WRITE", "").strip()
 # Model pool (0.103.6): comma-separated sub-agent models handed out round-robin
 # per spawn, "model" (parent's client) or "source:model" (that endpoint) — e.g.
 # "glm-5.3-flash,qwen3.8-flash-next,deepseek-v4.1-flash". Takes priority over

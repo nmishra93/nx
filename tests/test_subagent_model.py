@@ -583,6 +583,26 @@ def test_install_write_tier_lands_write_target_read_tier_does_not(nx_env):
         nx.NX_SUBAGENT_MODEL_WRITE = ""
 
 
+def test_write_source_typo_warns_once_and_inherits(nx_env):
+    """The write-tier override shares the singles path's failure mode (it
+    deliberately falls through to it rather than duplicating the resolution):
+    an unusable NX_SUBAGENT_SOURCE_WRITE must say so once and inherit the
+    parent, not silently route nothing."""
+    nx, tmp = nx_env
+    from nx._subagent_model import subagent_call_target
+    nx._state.client = _FakeClient()
+    nx._state.MODEL = "parent-model"
+    nx._state.ACTIVE = None
+    nx._state._SUBAGENT_SOURCE_WARNED = False
+    nx.NX_SUBAGENT_SOURCE_WRITE = "nope"
+    try:
+        assert subagent_call_target(tier="write") is None
+        assert nx._state._SUBAGENT_SOURCE_WARNED is True
+    finally:
+        nx.NX_SUBAGENT_SOURCE_WRITE = ""
+        nx._state._SUBAGENT_SOURCE_WARNED = False
+
+
 def test_scope_never_touches_subagent_ctx(nx_env):
     """Guard (spec: 'batch never sets _SUBAGENT_TLS.ctx'): the batch slot is a
     full agent — entering a call_target_scope must leave the sub-agent ctx

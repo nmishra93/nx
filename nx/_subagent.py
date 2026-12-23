@@ -919,6 +919,7 @@ def _run_async_agent(job_id: str, instruction: str, max_turns: int,
     outcome_alt_tree = None  # the other tree to consult (see 0.171.1 above)
     outcome_alt_base = None
     killed = False  # kill_subagent set this job's cancel event mid-run
+    stats: dict = {}  # ctx counters handed back by _run_sync_agent_body
     try:
         if tier in ("write", "implement") and worktree:
             # Caller-supplied (pre-created) checkout — e.g. /build creates the
@@ -988,7 +989,8 @@ def _run_async_agent(job_id: str, instruction: str, max_turns: int,
         answer = _run_sync_agent_body(instruction, max_turns, tier=tier,
                                       scope=scope, worktree=worktree,
                                       job_id=job_id,
-                                      messages_out=agent_messages)
+                                      messages_out=agent_messages,
+                                      stats_out=stats)
         # 0.173.0: persist the sub-loop's full transcript — what the agent
         # actually saw, for post-hoc verification of hallucinated-instruction
         # complaints (see _write_agent_transcript). Belt-and-braces try: the
@@ -1014,12 +1016,20 @@ def _run_async_agent(job_id: str, instruction: str, max_turns: int,
         # but left no edits (and, with a worktree, moved no HEAD) did not
         # finish — its answer is a plan. Downgrade to partial so the parent
         # gets the PARTIAL note, not a completion report.
+        # Primary signal: the harness's own count of successful true-mutation
+        # tool calls (write_file/edit_file/multi_edit). git is only the
+        # fallback: in an ignore-everything workspace (root .gitignore = '*',
+        # inherited by worktrees) porcelain stays empty for real edits, so
+        # git alone false-negatives on completed work. The two git checks
+        # still catch writes through paths the wrapper did not count.
+        _mutations = stats.get("mutations", 0)
         if tier in ("write", "implement") and status == "done" and \
+                _mutations <= 0 and \
                 not _agent_made_edits(outcome_tree, outcome_base) and \
                 not (outcome_alt_tree and
                      _agent_made_edits(outcome_alt_tree, outcome_alt_base)):
             status = "partial"
-            answer += ("\n\n[No edits were found in the tree when this agent "
+            answer += ("\n\n[This agent's edits were not confirmed when it "
                        "finished — its answer is a plan, not a completed "
                        "change. Re-delegate with the plan baked in, or run "
                        "it inline (async:false) if it still matters.]")
@@ -1671,7 +1681,8 @@ def _run_sync_agent_body(instruction: str, max_turns: int, tier: str = "read",
                          scope: "list[str] | None" = None,
                          worktree: "str | None" = None,
                          job_id: "str | None" = None,
-                         messages_out: "list | None" = None) -> str:
+                         messages_out: "list | None" = None,
+                         stats_out: "dict | None" = None) -> str:
     """The actual foreground sub-loop (wrapped by _run_sync_agent, which adds
     the report-file + head/path staging shared with the async path).
     `worktree` (0.97.0): when set, write-tier calls are rewritten into that
@@ -1957,6 +1968,19 @@ def _run_sync_agent_body(instruction: str, max_turns: int, tier: str = "read",
                 _fileclaim.release_for_except(claim_owner, keep_claims)
             except Exception:
                 pass
+            # Forensic stats (0.108.x outcome fix): hand the ctx counters to
+            # the async worker the same way messages_out hands over the
+            # transcript — without coupling this body to the finalizer. Runs
+            # inside the finally so a killed/raised loop still reports; a ctx
+            # already torn down just leaves the keys absent.
+            if stats_out is not None:
+                try:
+                    _ctx = _SUBAGENT_TLS.ctx
+                    if _ctx is not None:
+                        stats_out["mutations"] = getattr(_ctx, "mutations", 0)
+                        stats_out["write_calls"] = getattr(_ctx, "write_calls", 0)
+                except Exception:  # noqa: BLE001 — forensics never break a run
+                    pass
         _SUBAGENT_TLS.ctx = prev_ctx
     # Forensic record: hand the sub-loop's messages to the async worker (which
     # persists them) without coupling this body to the disk write.

@@ -106,6 +106,13 @@ def subagent_system_prompt(base: str, critique: bool = False) -> str:
 _WRITE_TIER_TOOL_NAMES = ("write_file", "edit_file", "multi_edit",
                           "run_tests", "git_commit")
 
+# The true file-mutation tools (0.108.x outcome check): write_calls above also
+# counts run_tests/git_commit, so it is a write-tier activity count, not an
+# edit count. The async finalizer's "did the agent actually edit anything"
+# check must not read a tests-only agent as an editor, so the wrapper tracks
+# these three separately in ctx.mutations.
+_MUTATION_TOOL_NAMES = ("write_file", "edit_file", "multi_edit")
+
 # Per-agent sub-loop context. A global flag/table can't express two agents
 # running at once (the second's finally would clear the first's table), so
 # spawn_agent() installs its restricted table on the shared thread-local slot
@@ -118,7 +125,8 @@ class _SubagentContext:
 
     __slots__ = ("table", "active", "write", "quiet", "model_target", "scope",
                  "worktree", "job_id", "consults_left", "advisor", "tier",
-                 "write_calls", "churn_nudged", "churn_escalated", "cancel")
+                 "write_calls", "mutations", "churn_nudged",
+                 "churn_escalated", "cancel")
 
     def __init__(self, table: dict[str, Any], write: bool = False,
                  quiet: bool = False, scope: "list[str] | None" = None,
@@ -161,6 +169,10 @@ class _SubagentContext:
         # escalating in-loop steering notes instead of being detected only at
         # completion.
         self.write_calls = 0
+        # Successful true-mutation calls only (write_file/edit_file/multi_edit
+        # above): the primary signal for the 0.108.x outcome check, which git
+        # cannot supply in an ignore-everything workspace.
+        self.mutations = 0
         self.churn_nudged = False
         self.churn_escalated = False
         self.advisor = False  # True for implement-tier agents with consult access
@@ -514,6 +526,8 @@ def _write_tier_wrapper(name: str):
         # refusal prefix counts. Cheap string peek, best-effort by design.
         if isinstance(result, str) and not result.startswith(("ERROR", "REFUSED")):
             ctx.write_calls += 1
+            if name in _MUTATION_TOOL_NAMES:
+                ctx.mutations += 1
         return result
 
     _run.__name__ = f"_subagent_write_{name}"

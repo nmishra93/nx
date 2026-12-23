@@ -177,9 +177,37 @@ def test_list_async_agents_carries_progress(nx_fresh):
 
 def test_agent_made_edits_detects_dirty_tree(tmp_path):
     _repo(tmp_path)
-    assert S._agent_made_edits(str(tmp_path), None)
-    (tmp_path / "nx" / "mod.py").write_text("x = 1\n")  # unchanged content
-    assert not S._agent_made_edits(str(tmp_path), None) or True  # porcelain may be empty here
+    base = S._git_head(str(tmp_path))
+    # A real edit: dirty tree -> edits, even though HEAD is unmoved.
+    (tmp_path / "nx" / "mod.py").write_text("x = 2  # edited\n")
+    assert S._agent_made_edits(str(tmp_path), base)
+    # Unchanged content: porcelain empty AND HEAD unmoved -> no edits.
+    (tmp_path / "nx" / "mod.py").write_text("x = 1\n")
+    assert not S._agent_made_edits(str(tmp_path), base)
+    # A NEW untracked file is an edit, unless git ignores it (.gitignore = '*'
+    # — the workspace-root stub shape that broke this check live).
+    (tmp_path / "handoffs").mkdir()
+    (tmp_path / "handoffs" / "H.md").write_text("x\n")
+    assert S._agent_made_edits(str(tmp_path), base)  # untracked, not ignored
+
+
+def test_agent_made_edits_blind_in_ignore_everything_repo(tmp_path):
+    # The live break: a workspace stub repo with .gitignore = '*' inherits into
+    # worktrees; new agent files are ignored, porcelain stays empty, HEAD is
+    # unmoved — git simply cannot see the edits. This is WHY the harness's own
+    # mutation counter had to become the primary signal.
+    _repo(tmp_path)
+    (tmp_path / ".gitignore").write_text("*\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "ignore-all"],
+                   capture_output=True)
+    (tmp_path / "handoffs").mkdir()
+    (tmp_path / "handoffs" / "H.md").write_text("real work\n")
+    assert subprocess.run(["git", "-C", str(tmp_path), "status", "--porcelain"],
+                          capture_output=True, text=True).stdout == ""
+    base = S._git_head(str(tmp_path))
+    assert not S._agent_made_edits(str(tmp_path), base), (
+        "documents the git blind spot: real edits, git sees nothing")
 
 
 def test_agent_made_edits_fails_open_on_bad_tree():
@@ -240,3 +268,129 @@ def test_prose_only_downgrade_appends_hint(tmp_path, monkeypatch):
     rec = S._ASYNC_AGENTS["job-p3"]
     assert rec["status"] == "partial"
     assert "Re-delegate with the plan baked in" in rec["answer"]
+
+
+# --- 0.108.x outcome fix: harness mutation counter is the primary signal ------
+
+def _seed_job(job_id, tier="implement", worktree=None):
+    S._ASYNC_AGENTS[job_id] = {"status": "running", "answer": None,
+                               "instruction": "implement it",
+                               "announced": False, "max_turns": 250,
+                               "tier": tier, "turns": 0,
+                               "worktree": worktree}
+
+
+def test_mutations_counter_satisfies_outcome_in_ignore_everything_repo(
+        tmp_path, monkeypatch):
+    # THE SHAPE THAT BROKE: worktree in an ignore-everything repo, the body
+    # makes no git-visible change, but the wrapper counted real mutations ->
+    # status stays done and the "no edits" note is absent.
+    import nx._subagent_tiers as T
+    import nx._dispatch as D
+    _repo(tmp_path)
+    (tmp_path / ".gitignore").write_text("*\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "ignore-all"],
+                   capture_output=True)
+    st.PROJECT_ROOT = str(tmp_path)
+    st.PROJECT_ROOT_IS_GIT = True
+    nx.NX_SUBAGENT_WRITE = 1
+    nx.NX_SUBAGENT_WORKTREE = 0
+
+    wrote = []
+    monkeypatch.setitem(D.DISPATCH, "write_file",
+                        lambda **kw: (wrote.append(kw) or "ok"))
+
+    def body_with_real_mutations(instruction, max_turns, tier="read",
+                                 scope=None, worktree=None, job_id=None,
+                                 stats_out=None, **_):
+        # Honest counter path: the REAL _write_tier_wrapper, driving a stubbed
+        # write_file body (the real one raises an approval prompt under
+        # pytest). The wrapper does the counting under test.
+        ctx = T._SubagentContext({}, write=True, quiet=True)
+        T._SUBAGENT_TLS.ctx = ctx
+        try:
+            wrapped = T._write_tier_wrapper("write_file")
+            result = wrapped(path=str(tmp_path / "handoffs" / "H.md"),
+                             content="actual work\n")
+            assert not result.startswith(("ERROR", "REFUSED")), result
+        finally:
+            T._SUBAGENT_TLS.ctx = None
+        assert ctx.mutations == 1 and ctx.write_calls == 1
+        if stats_out is not None:
+            stats_out["mutations"] = ctx.mutations
+            stats_out["write_calls"] = ctx.write_calls
+        return "done: wrote handoffs/H.md (git cannot see it)"
+
+    monkeypatch.setattr(S, "_run_sync_agent_body", body_with_real_mutations)
+    monkeypatch.setattr(S, "_write_agent_report", lambda *a, **k: "/tmp/r.md")
+    _seed_job("job-m1")
+    S._run_async_agent("job-m1", "implement it", 250, tier="implement")
+    rec = S._ASYNC_AGENTS["job-m1"]
+    assert rec["status"] == "done", rec["answer"]
+    assert "plan, not a completed change" not in rec["answer"]
+
+
+def test_prose_only_with_zero_mutations_still_downgraded(tmp_path, monkeypatch):
+    # 0.108.x behaviour survives: zero mutations, git-blind tree -> partial.
+    _repo(tmp_path)
+    (tmp_path / ".gitignore").write_text("*\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "ignore-all"],
+                   capture_output=True)
+    st.PROJECT_ROOT = str(tmp_path)
+    st.PROJECT_ROOT_IS_GIT = True
+    nx.NX_SUBAGENT_WRITE = 1
+    nx.NX_SUBAGENT_WORKTREE = 0
+
+    def prose_body(instruction, max_turns, tier="read", scope=None,
+                   worktree=None, job_id=None, stats_out=None, **_):
+        if stats_out is not None:
+            stats_out["mutations"] = 0
+            stats_out["write_calls"] = 0
+        return "Here is my plan: 1. edit foo 2. edit bar"
+
+    monkeypatch.setattr(S, "_run_sync_agent_body", prose_body)
+    monkeypatch.setattr(S, "_write_agent_report", lambda *a, **k: "/tmp/r.md")
+    _seed_job("job-m2")
+    S._run_async_agent("job-m2", "implement it", 250, tier="implement")
+    rec = S._ASYNC_AGENTS["job-m2"]
+    assert rec["status"] == "partial", rec["answer"]
+    assert "plan, not a completed change" in rec["answer"]
+
+
+def test_mutation_tools_counter_unit(tmp_path, monkeypatch):
+    # Unit coverage of the counter path: the real _write_tier_wrapper counts
+    # mutations for edit tools only, and never on ERROR/REFUSED results.
+    import nx._subagent_tiers as T
+    import nx._dispatch as D
+    ctx = T._SubagentContext({}, write=True, quiet=True)
+    T._SUBAGENT_TLS.ctx = ctx
+    sentinel = {"calls": 0}
+
+    def fake_body(**kwargs):
+        sentinel["calls"] += 1
+        return "ok"
+
+    for name, is_mut in (("write_file", True), ("edit_file", True),
+                         ("multi_edit", True), ("run_tests", False)):
+        before_mut, before_calls = ctx.mutations, ctx.write_calls
+        monkeypatch.setitem(D.DISPATCH, name, fake_body)
+        wrapped = T._write_tier_wrapper(name)
+        wrapped(path=str(tmp_path / "f.py"))
+        assert ctx.write_calls == before_calls + 1
+        if is_mut:
+            assert ctx.mutations == before_mut + 1, name
+        else:
+            assert ctx.mutations == before_mut, \
+                f"{name} must not count as a mutation"
+
+    def refusing_body(**kwargs):
+        return "REFUSED: no"
+
+    monkeypatch.setitem(D.DISPATCH, "write_file", refusing_body)
+    T._write_tier_wrapper("write_file")(path=str(tmp_path / "f.py"))
+    # refusals count in NEITHER counter (write_calls was already 4 from the
+    # four successful loop calls above; the refusal added nothing)
+    assert ctx.mutations == 3 and ctx.write_calls == 4
+    T._SUBAGENT_TLS.ctx = None

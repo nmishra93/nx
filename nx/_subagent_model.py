@@ -145,15 +145,96 @@ def _subagent_source() -> str:
         return os.environ.get("NX_SUBAGENT_SOURCE", "").strip()
 
 
-def subagent_call_target() -> tuple[Any, str, dict[str, Any], Any] | None:
+def _write_model() -> str:
+    """NX_SUBAGENT_MODEL_WRITE — write-tier override model id. Same
+    module-attribute-first pattern as _subagent_model (tests/REPL flip live)."""
+    import nx as _m
+    try:
+        return str(_m.NX_SUBAGENT_MODEL_WRITE or "").strip()
+    except AttributeError:
+        return os.environ.get("NX_SUBAGENT_MODEL_WRITE", "").strip()
+
+
+def _write_source() -> str:
+    """NX_SUBAGENT_SOURCE_WRITE — the write-tier override source name."""
+    import nx as _m
+    try:
+        return str(_m.NX_SUBAGENT_SOURCE_WRITE or "").strip()
+    except AttributeError:
+        return os.environ.get("NX_SUBAGENT_SOURCE_WRITE", "").strip()
+
+
+def subagent_call_target(
+        tier: "str | None" = None) -> tuple[Any, str, dict[str, Any], Any] | None:
     """(client, model, extra_request_kwargs) a sub-agent loop should call, or
     None to inherit the parent's active source/model (the default).
 
     Resolved lazily per agent start, so a mid-session /source switch or a
-    REPL flip of nx.NX_SUBAGENT_MODEL is picked up by the next agent."""
+    REPL flip of nx.NX_SUBAGENT_MODEL is picked up by the next agent.
+
+    Tier-aware routing (write-tier long-context override): when `tier` is
+    "write" or "implement" and at least one of NX_SUBAGENT_MODEL_WRITE /
+    NX_SUBAGENT_SOURCE_WRITE is set, that pair overrides the resolved
+    model/source — INCLUDING a pool entry. Precedence: tier-specific WRITE
+    pair > pool > singles > inherit parent. Rationale: the pool exists to
+    spread cheap READ sweeps across small-window endpoints; the write-tier
+    override is the deliberate exception for the tier that must hold a big
+    context (it reads a broad brief then emits large edits). "advisor"
+    normalizes to "implement" upstream (0.158.0), so it needs no special
+    case here. `tier=None` (or any other tier) keeps behavior identical."""
     model = _subagent_model()
     name = _subagent_source()
     pooled = next_pool_model()
+    if tier in ("write", "implement"):
+        write_model, write_src = _write_model(), _write_source()
+        if write_model or write_src:
+            if write_model:
+                model = write_model
+            if write_src:
+                name = write_src
+                if not write_model:
+                    model = ""  # source alone → that source's default model
+                    # (a leftover single NX_SUBAGENT_MODEL must not survive:
+                    # the WRITE pair outranks the singles for this tier)
+            pooled = None  # the WRITE pair beats the pool for this tier
+            # Resolve like the singles would, skipping the pool: a bare write
+            # model rides the parent (or active routed target's) client; a
+            # write source uses its own client + default model.
+            src = None
+            active_target = call_target()
+            if name:
+                src = st.SOURCES.get(name)
+                if src is None or getattr(src, "client", None) is None:
+                    return None  # unusable write source → no target (inherit)
+            if src is not None:
+                use_model = model or getattr(src, "model", None)
+                if not use_model and hasattr(src, "resolve_model"):
+                    try:
+                        use_model = src.resolve_model()
+                    except Exception:  # noqa: BLE001 — a probe failure must not kill the agent
+                        use_model = None
+                client = src.client
+                pin_src = src if hasattr(src, "_request_shapes") else None
+            elif active_target is not None:
+                client = active_target[0]
+                pin_src = (active_target[3]
+                           if hasattr(active_target[3], "_request_shapes") else None)
+                use_model = model
+            else:
+                src = st.ACTIVE
+                if src is None or st.client is None:
+                    client, pin_src = st.client, None
+                else:
+                    client, pin_src = st.client, (
+                        src if hasattr(src, "_request_shapes") else None)
+                use_model = model
+            if not client or not use_model:
+                return None
+            extra = (src.extra_request_kwargs(use_model)
+                     if src is not None and hasattr(src, "extra_request_kwargs") else
+                     (dict(active_target[2] or {})
+                      if active_target is not None else {}))
+            return client, use_model, extra, pin_src
     active_target = call_target()
     if pooled:
         # Pool entry wins over the single-model knobs. "source:model" rides
@@ -222,5 +303,6 @@ def subagent_call_target() -> tuple[Any, str, dict[str, Any], Any] | None:
 
 def install(context: Any) -> None:
     """Resolve the routing knobs once per agent start and pin the target on
-    the thread's sub-agent context (or clear it — None — when unset/unusable)."""
-    context.model_target = subagent_call_target()
+    the thread's sub-agent context (or clear it — None — when unset/unusable).
+    ctx.tier is set before install() runs, so the write-tier override sees it."""
+    context.model_target = subagent_call_target(tier=getattr(context, "tier", None))

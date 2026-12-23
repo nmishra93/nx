@@ -454,6 +454,133 @@ def test_sibling_threads_do_not_clobber_call_target(nx_env):
     assert results == {"a": "model-a", "b": "model-b"}
 
 
+# --- write-tier long-context override (NX_SUBAGENT_MODEL_WRITE / _SOURCE_WRITE) --
+
+
+def test_write_tier_overrides_pool(nx_env):
+    nx, tmp = nx_env
+    from nx._subagent_model import subagent_call_target
+    nx._state.client = _FakeClient()
+    nx._state.MODEL = "parent-model"
+    nx._state.ACTIVE = None
+    os.environ["NX_SUBAGENT_MODEL_POOL"] = "small-a,small-b"
+    os.environ["NX_SUBAGENT_MODEL_WRITE"] = "big-context-model"
+    try:
+        t = subagent_call_target(tier="write")
+        assert t is not None
+        assert t[0] is nx._state.client and t[1] == "big-context-model"
+        # "implement" behaves identically (the tier advisor normalizes to)
+        t2 = subagent_call_target(tier="implement")
+        assert t2[1] == "big-context-model"
+    finally:
+        os.environ.pop("NX_SUBAGENT_MODEL_POOL", None)
+        os.environ.pop("NX_SUBAGENT_MODEL_WRITE", None)
+
+
+def test_read_tier_still_uses_pool(nx_env):
+    nx, tmp = nx_env
+    from nx._subagent_model import subagent_call_target
+    nx._state.client = _FakeClient()
+    nx._state.MODEL = "parent-model"
+    nx._state.ACTIVE = None
+    os.environ["NX_SUBAGENT_MODEL_POOL"] = "small-a,small-b"
+    os.environ["NX_SUBAGENT_MODEL_WRITE"] = "big-context-model"
+    try:
+        t = subagent_call_target(tier="read")
+        assert t is not None
+        assert t[1] == "small-a"  # pool entry, not the WRITE model
+    finally:
+        os.environ.pop("NX_SUBAGENT_MODEL_POOL", None)
+        os.environ.pop("NX_SUBAGENT_MODEL_WRITE", None)
+
+
+def test_unset_write_vars_change_nothing(nx_env):
+    """Regression guard: no WRITE vars → every tier routes exactly as before,
+    pool included, and install() lands the pool target for any ctx.tier."""
+    nx, tmp = nx_env
+    from nx._subagent_model import install, subagent_call_target
+    from nx._subagent import _SubagentContext
+    nx._state.client = _FakeClient()
+    nx._state.MODEL = "parent-model"
+    nx._state.ACTIVE = None
+    os.environ["NX_SUBAGENT_MODEL_POOL"] = "small-a"
+    try:
+        for tier in (None, "read", "write", "implement"):
+            t = subagent_call_target(tier=tier)
+            assert t is not None and t[1] == "small-a", tier
+            ctx = _SubagentContext({}, quiet=True)
+            ctx.tier = tier
+            install(ctx)
+            assert ctx.model_target is not None and ctx.model_target[1] == "small-a"
+    finally:
+        os.environ.pop("NX_SUBAGENT_MODEL_POOL", None)
+
+
+def test_write_source_alone_resolves_source_default_model(nx_env):
+    nx, tmp = nx_env
+    from nx._subagent_model import subagent_call_target
+    from nx._sources import Source
+    big = Source("bigctx", "http://localhost:9/v1", "k", model="qwen3.8-max")
+    big_client = _FakeClient()
+    big.client = big_client
+    nx._state.SOURCES["bigctx"] = big
+    nx._state.client = _FakeClient()
+    nx._state.MODEL = "parent-model"
+    nx._state.ACTIVE = None
+    os.environ["NX_SUBAGENT_SOURCE_WRITE"] = "bigctx"
+    try:
+        t = subagent_call_target(tier="write")
+        assert t is not None
+        assert t[0] is big_client and t[1] == "qwen3.8-max"
+    finally:
+        os.environ.pop("NX_SUBAGENT_SOURCE_WRITE", None)
+
+
+def test_write_source_beats_pool_and_singles(nx_env):
+    nx, tmp = nx_env
+    from nx._subagent_model import subagent_call_target
+    from nx._sources import Source
+    big = Source("bigctx", "http://localhost:9/v1", "k", model="qwen3.8-max")
+    big.client = _FakeClient()
+    nx._state.SOURCES["bigctx"] = big
+    nx._state.client = _FakeClient()
+    nx._state.MODEL = "parent-model"
+    nx._state.ACTIVE = None
+    os.environ["NX_SUBAGENT_MODEL_POOL"] = "small-a"
+    nx.NX_SUBAGENT_MODEL = "single-model"
+    os.environ["NX_SUBAGENT_SOURCE_WRITE"] = "bigctx"
+    try:
+        t = subagent_call_target(tier="implement")
+        assert t is not None
+        assert t[0] is big.client and t[1] == "qwen3.8-max"
+    finally:
+        os.environ.pop("NX_SUBAGENT_MODEL_POOL", None)
+        os.environ.pop("NX_SUBAGENT_SOURCE_WRITE", None)
+        nx.NX_SUBAGENT_MODEL = ""
+
+
+def test_install_write_tier_lands_write_target_read_tier_does_not(nx_env):
+    nx, tmp = nx_env
+    from nx._subagent_model import install
+    from nx._subagent import _SubagentContext
+    nx._state.client = _FakeClient()
+    nx._state.MODEL = "parent-model"
+    nx._state.ACTIVE = None
+    os.environ["NX_SUBAGENT_MODEL_WRITE"] = "big-context-model"
+    try:
+        wctx = _SubagentContext({}, quiet=True)
+        wctx.tier = "write"
+        install(wctx)
+        assert wctx.model_target is not None
+        assert wctx.model_target[1] == "big-context-model"
+        rctx = _SubagentContext({}, quiet=True)
+        rctx.tier = "read"
+        install(rctx)
+        assert rctx.model_target is None  # no pool/singles → inherit parent
+    finally:
+        os.environ.pop("NX_SUBAGENT_MODEL_WRITE", None)
+
+
 def test_scope_never_touches_subagent_ctx(nx_env):
     """Guard (spec: 'batch never sets _SUBAGENT_TLS.ctx'): the batch slot is a
     full agent — entering a call_target_scope must leave the sub-agent ctx

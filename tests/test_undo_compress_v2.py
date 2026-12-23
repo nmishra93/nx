@@ -864,3 +864,48 @@ def test_async_fold_ledger_is_snapshot_deterministic(nx_env):
     assert direct2[1]["content"] == direct[1]["content"], \
         "live job registry state leaked into the digest"
     assert "agent-77777777" not in direct2[1]["content"]
+
+
+def test_repeat_fold_survives_a_parts_list_digest(nx_env):
+    """A digest whose content is a PARTS LIST must not fail the next fold.
+
+    _is_summary_msg accepts a digest on its `_digest` marker before it checks
+    isinstance(content, str), so a list-content digest still becomes
+    `prior_summary` — and the three harness-written blocks it feeds (user-turn
+    log, delegated-work ledger, work ledger) are all str-only. 0.116.0's
+    text_ref leak produced exactly this shape and /compress died with
+    `'list' object has no attribute 'rfind'` inside _logged_user_turns. """
+    nx, tmp = nx_env
+    from nx import _compress as cp
+    from nx import _prompts as P
+
+    def _grown(msgs, base):
+        return msgs + [{"role": "user" if j % 2 == 0 else "assistant",
+                        "content": f"more {j // 2}"} for j in range(20)]
+
+    # fold once, normally, so a real digest with a real user-turn log exists
+    msgs = [{"role": "system", "content": nx.SYSTEM}] + [
+        {"role": "user" if j % 2 == 0 else "assistant", "content": f"turn {j // 2}"}
+        for j in range(20)]
+    _mk(nx)
+    assert cp.compress(msgs, auto=False) is not None
+    digest1 = msgs[1]["content"]
+    assert P.DIGEST_USER_LOG_HEADER in digest1
+
+    # (a) parts-list digest: the fold must still continue the numbering
+    grown = _grown(list(msgs), digest1)
+    grown[1] = dict(msgs[1], content=[{"type": "text", "text": digest1}])
+    assert grown[1].get("_digest"), "the marker is what keeps it a digest"
+    assert cp.compress(grown, auto=False) is not None, "fold crashed on list content"
+    blocks = grown[1]["content"].split(P.DIGEST_USER_LOG_HEADER)[1:]
+    assert len(blocks) == 2, blocks
+    assert "10. turn 9" in blocks[1], \
+        f"numbering restarted instead of continuing: {blocks[1][:200]}"
+
+    # (b) the leaked shape itself: a text_ref part must degrade, not raise
+    from nx import _sessions_fs as fs
+    ref = fs._text_to_ref(digest1)
+    assert ref is not None
+    leaked = _grown(list(msgs), digest1)
+    leaked[1] = dict(msgs[1], content=[dict(ref, **{"str": True})])
+    assert cp.compress(leaked, auto=False) is not None, "fold raised on a text_ref digest"

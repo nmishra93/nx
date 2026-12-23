@@ -806,8 +806,7 @@ def _store_form_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]
     import copy
     if not _env_int("NX_SESSION_IMAGES", 1):
         out = copy.deepcopy(messages)
-        _offload_big_text(out)
-        return out
+        return _offload_big_text(out)
     # Copy-on-write: a history with no image parts (the overwhelmingly
     # common case) is returned as a shallow list copy sharing the message
     # dicts — nothing below mutates them, so the deepcopy per message is
@@ -817,11 +816,8 @@ def _store_form_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]
         for m in messages if isinstance(m, dict)
         for p in (m.get("content") if isinstance(m.get("content"), list) else ())
     ):
-        out = list(messages)
-        _offload_big_text(out)
-        return out
-    out = copy.deepcopy(messages)
-    _offload_big_text(out)
+        return _offload_big_text(list(messages))
+    out = _offload_big_text(copy.deepcopy(messages))
     for m in out:
         c = m.get("content") if isinstance(m, dict) else None
         if not isinstance(c, list):
@@ -847,20 +843,33 @@ def _store_form_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]
     return out
 
 
-def _offload_big_text(messages: list[dict[str, Any]]) -> None:
-    """0.116.0 store-form pass, in place on the COPY _store_form_messages
-    made: any single text payload over NX_SESSION_TEXT_REF_MIN (default
-    64 KB) becomes a text_ref part / ref-bearing content — the payload
-    moves to the content-addressed _textrefs sidecar, the event carries a
-    512-char preview. _load_session rehydrates, so the API/compaction/
-    /tooloutput consumers never see a ref. A sidecar write failure keeps
-    the text inline (fallback, never data loss)."""
+def _offload_big_text(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """0.116.0 store-form pass: any single text payload over
+    NX_SESSION_TEXT_REF_MIN (default 64 KB) becomes a text_ref part /
+    ref-bearing content — the payload moves to the content-addressed
+    _textrefs sidecar, the event carries a 512-char preview. _load_session
+    rehydrates, so the API/compaction//tooloutput consumers never see a ref.
+    A sidecar write failure keeps the text inline (fallback, never data loss).
+
+    RETURNS a list, and replaces a message dict (plus, for parts content, its
+    parts list) rather than writing into one: the COW branch of
+    _store_form_messages shares the caller's message dicts, and those same
+    dicts are what the request path sends. Writing a ref into one ships a
+    `text_ref` part to the API, which 400s — the invariant
+    _store_form_messages' own docstring states and which an in-place pass
+    here broke (0.116.0 shipped it inside that branch, so any save past the
+    threshold silently rewrote the LIVE transcript, and the background
+    description-refresh thread — which snapshots by pointer — was the
+    everyday carrier). Replacing only the messages that actually offload
+    keeps the COW copy cheap, which is why the branch exists (0.87.1, T-12).
+    """
     if not _env_int("NX_SESSION_TEXT_REFS", 1):
-        return
+        return messages
     threshold = _text_ref_min()
     if threshold <= 0:
-        return
-    for m in messages:
+        return messages
+    out = list(messages)
+    for i, m in enumerate(out):
         if not isinstance(m, dict):
             continue
         c = m.get("content")
@@ -870,16 +879,27 @@ def _offload_big_text(messages: list[dict[str, Any]]) -> None:
                 if ref is not None:
                     # the ref rides a parts list; rehydration on load
                     # restores the plain string for API consumers
-                    m["content"] = [ref]
+                    d = dict(m)
+                    d["content"] = [ref]
+                    out[i] = d
         elif isinstance(c, list):
-            for i, p in enumerate(c):
+            parts: list[Any] | None = None  # copied once, on first offload
+            for j, p in enumerate(c):
                 if (isinstance(p, dict) and p.get("type") == "text"
                         and isinstance(p.get("text"), str)
                         and len(p["text"]) > threshold):
                     ref = _text_to_ref(p["text"])
                     if ref is not None:
+                        if parts is None:
+                            parts = [dict(q) if isinstance(q, dict) else q
+                                     for q in c]
                         ref["str"] = False
-                        c[i] = ref
+                        parts[j] = ref
+            if parts is not None:
+                d = dict(m)
+                d["content"] = parts
+                out[i] = d
+    return out
 
 
 def _inflate_text_refs(messages: list[dict[str, Any]]) -> int:
@@ -896,10 +916,19 @@ def _inflate_text_refs(messages: list[dict[str, Any]]) -> int:
                 if isinstance(p, dict) and p.get("type") == TEXT_REF_TYPE:
                     full = _ref_to_text(p)
                     if p.get("str"):
-                        if full is not None:
-                            m["content"] = full
-                            n += 1
-                            break  # content replaced; parts loop is done
+                        # Same degrade as the parts branch below. Without it a
+                        # missing sidecar left the ref in `content`, so a
+                        # resumed session shipped a `text_ref` part and the API
+                        # 400'd — the load path only promised a preview. The
+                        # payload can legitimately be gone: sidecar GC, a
+                        # restored session dir, or NX_SESSION_TEXT_REF_MIN
+                        # changed between versions.
+                        m["content"] = (
+                            full if full is not None
+                            else str(p.get("text", ""))
+                            + " [payload missing from session store]")
+                        n += 1
+                        break  # content replaced; parts loop is done
                     else:
                         c[i] = ({"type": "text", "text": full}
                                 if full is not None else
@@ -908,9 +937,11 @@ def _inflate_text_refs(messages: list[dict[str, Any]]) -> int:
                         n += 1
         elif isinstance(c, dict) and c.get("type") == TEXT_REF_TYPE:
             full = _ref_to_text(c)
-            if full is not None:
-                m["content"] = full
-                n += 1
+            m["content"] = (
+                full if full is not None
+                else str(c.get("text", ""))
+                + " [payload missing from session store]")
+            n += 1
     return n
 
 def _deserialize_image_parts(messages: list[dict[str, Any]]) -> int:
@@ -1218,9 +1249,15 @@ def _maybe_refresh_description(session_id: str, messages: list[dict[str, Any]]) 
         return None
     if user_turns - last_desc_turns < _m.SESSION_DESC_REFRESH:
         return None
-    # Snapshot the transcript (a shallow copy of the message pointers) so the
-    # background thread never iterates a list the REPL is appending to.
-    snapshot = list(messages)
+    # Snapshot the transcript so the background thread never iterates a list
+    # the REPL is appending to. Per-message dicts, not just pointers: this
+    # thread finishes in a synchronous _write_session, and a pointer-only copy
+    # shares the message dicts the request path is about to send (0.116.0
+    # regression — the store-form pass rewrote the live transcript through
+    # them). Same helper the async save uses; late import because
+    # _session_save imports this module.
+    from . import _session_save
+    snapshot = _session_save.snapshot_messages(messages)
     # Snapshot the metrics ON THE CALLER THREAD (0.128.3): reading st._METRICS
     # at thread completion reads whatever recorder is current THEN — after
     # /reset//fork that is the fresh session's near-zero totals, and merging

@@ -405,6 +405,11 @@ class _Completions:
         extra_body: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> _ChatStream | _Obj:
+        # last-line guard (see _repair_ref_parts): a leaked store-form
+        # text_ref/image_ref part is repaired to live form here -- the one
+        # wire-level chokepoint every chat.completions call site shares --
+        # rather than 400-ing at the provider. No-op when no ref is present.
+        _repair_ref_parts(messages)
         payload: dict[str, Any] = {"model": model, "messages": messages, "stream": stream}
         if tools is not None:
             payload["tools"] = tools
@@ -433,6 +438,76 @@ class _Completions:
         if stream:
             return _ChatStream(resp)
         return _Obj(resp.json())
+
+
+# ---- last-line guard: leaked store-form ref parts must never reach the wire --
+# The 0.116.0 text_ref leak (an in-place offload pass rewrote the LIVE
+# transcript dicts shared with the request path) 400'd at the provider with
+# "Invalid value at 'messages[..].content[..].type': 'text_ref'". The root
+# cause is fixed in _sessions_fs, but any future mutation bug or stale
+# pointer-holder would ship store form again -- so the single wire-level
+# chokepoint (Completions.create, below) repairs the payload before posting.
+# Cheap on the common path: one pass, no copies, same list object returned
+# when nothing carries a ref part.
+
+
+def _repair_ref_parts(messages: list) -> list:
+    """Rewrite text_ref / image_ref content parts back into live form, in
+    place, so a leaked store-form part becomes correct content plus a log
+    line instead of an upstream 400. Uses the same rehydration helpers as
+    _load_session's store->live pass; a missing sidecar degrades that part
+    to its preview + a bracketed marker (never raises, never drops the
+    message). Returns the same list object when nothing needed repair."""
+    has_ref = any(
+        isinstance(p, dict) and p.get("type") in ("text_ref", "image_ref")
+        for m in messages if isinstance(m, dict)
+        for p in (m.get("content") if isinstance(m.get("content"), list) else ())
+    )
+    if not has_ref:
+        return messages
+    # Lazy imports: the sessions_fs / images modules sit above this client in
+    # the package graph and importing them eagerly would close a cycle.
+    from ._sessions_fs import _ref_to_text
+    from ._images import _ref_to_data_url_part
+    from ._logging import _log_event
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        c = m.get("content")
+        if not isinstance(c, list):
+            continue
+        for i, p in enumerate(c):
+            t = p.get("type") if isinstance(p, dict) else None
+            if t == "text_ref":
+                full = _ref_to_text(p)
+                if full is not None:
+                    c[i] = {"type": "text", "text": full}
+                else:
+                    c[i] = {"type": "text", "text":
+                            str(p.get("text", ""))
+                            + " [payload missing from session store]"}
+                _log_event("req", {
+                    "guard": "ref_part_repair",
+                    "part": "text_ref",
+                    "sha256": p.get("sha256"),
+                    "degraded": full is None,
+                })
+            elif t == "image_ref":
+                live = _ref_to_data_url_part(p)
+                if live is not None:
+                    p.clear()
+                    p.update(live)
+                else:
+                    p.clear()
+                    p["type"] = "text"
+                    p["text"] = "[image missing from session image store]"
+                _log_event("req", {
+                    "guard": "ref_part_repair",
+                    "part": "image_ref",
+                    "sha256": p.get("sha256"),
+                    "degraded": live is None,
+                })
+    return messages
 
 
 class _Chat:

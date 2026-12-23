@@ -605,6 +605,16 @@ def compress(
     # to it (bytes only ever grow, the same append-only discipline as the 1.1
     # recovery nudges), so a fold no longer re-bills the prefix cache.
     prior_summary = body[0] if (body and _is_summary_msg(body[0])) else None
+    # The prior digest's TEXT, resolved once for the three harness-written
+    # blocks below (user-turn log, delegated-work ledger, work ledger). All
+    # three are str-only, and _is_summary_msg recognises a digest by its
+    # `_digest` marker BEFORE its isinstance(content, str) check, so a digest
+    # whose content is a parts list still reaches them as a list — 0.116.0's
+    # text_ref leak did exactly that and /compress died on
+    # `'list' object has no attribute 'rfind'`. Flattening here fixes all three
+    # call sites at once instead of guarding each parser.
+    from ._tokens import message_content_text
+    prior_text = message_content_text(prior_summary) if prior_summary else ""
     fold_body = body[1:] if prior_summary is not None else body
     if keep is None:
         keep = st.COMPRESS_KEEP
@@ -874,7 +884,7 @@ def compress(
     header = (f"[Compressed context — {summarized_n} earlier turns summarized; "
               f"last {len(tail)} turns kept verbatim]")
     log = _user_turn_log(head, start_n=1 if prior_summary is None
-                         else _logged_user_turns(prior_summary.get("content") or "") + 1)
+                         else _logged_user_turns(prior_text) + 1)
     # 0.180.0: the delegated-work ledger, same discipline as the turn log and
     # for the same reason — job ids, exit states, report paths and whether the
     # answer was delivered are facts the harness holds exactly, and losing them
@@ -886,13 +896,11 @@ def compress(
     # the fold). Dedupe is against the prior digest's own ledger blocks, so a
     # repeat fold restates nothing already on the record.
     from ._delegation_ledger import delegation_ledger_block
-    ledger = delegation_ledger_block(head, prior_summary.get("content") or ""
-                                     if prior_summary is not None else "")
+    ledger = delegation_ledger_block(head, prior_text)
     body = summary
     try:
         from ._work_ledger import work_ledger_block
-        work = work_ledger_block(head, prior_summary.get("content") or ""
-                                 if prior_summary is not None else "")
+        work = work_ledger_block(head, prior_text)
     except Exception:  # noqa: BLE001 — a ledger miss must never fail a fold
         work = ""
     if log:
